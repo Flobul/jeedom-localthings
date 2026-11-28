@@ -593,14 +593,16 @@
         "Type CBOR inconnu": "Unbekannter CBOR-Typ",
         "Type CBOR non pris en charge": "CBOR-Typ wird nicht unterstützt",
         "Version CoAP non prise en charge": "CoAP-Version wird nicht unterstützt",
+        "[CoAP] %1$s %2$s -> %3$s, payload=%4$d octets": "[CoAP] %1$s %2$s -> %3$s, Nutzdaten=%4$d Bytes",
+        "[CoAP] %1$s %2$s démarré": "[CoAP] %1$s %2$s gestartet",
         "[CoAP] GET %1$s bloc=%2$d -> %3$s, payload=%4$d octets": "[CoAP] GET %1$s Block=%2$d -> %3$s, Nutzdaten=%4$d Bytes",
         "[CoAP] GET %1$s terminé en %2$d ms, %3$d octets, %4$d bloc(s)": "[CoAP] GET %1$s abgeschlossen in %2$d ms, %3$d Bytes, %4$d Block(e)",
         "[CoAP] GET %s démarré": "[CoAP] GET %s gestartet",
-        "[CoAP] POST %1$s -> %2$s, payload=%3$d octets": "[CoAP] POST %1$s -> %2$s, Nutzdaten=%3$d Bytes",
-        "[CoAP] POST %s démarré": "[CoAP] POST %s gestartet",
         "[CoAP] Pas de réponse, retransmission": "[CoAP] Keine Antwort, erneute Übertragung",
         "[CoAP] Requête MID=%1$d, tentative=%2$d, paquet=%3$d octets": "[CoAP] Anfrage MID=%1$d, Versuch=%2$d, Paket=%3$d Byte",
-        "[CoAP] Réponse Block2 retardée ignorée : attendue=%1$d, reçue=%2$d": "[CoAP] Verzögerte Block2-Antwort ignoriert: erwartet=%1$d, empfangen=%2$d"
+        "[CoAP] Réponse Block2 retardée ignorée : attendue=%1$d, reçue=%2$d": "[CoAP] Verzögerte Block2-Antwort ignoriert: erwartet=%1$d, empfangen=%2$d",
+        "[CoAP] POST %1$s -> %2$s, payload=%3$d octets": "[CoAP] POST %1$s -> %2$s, Nutzdaten=%3$d Bytes",
+        "[CoAP] POST %s démarré": "[CoAP] POST %s gestartet"
     },
     "plugins/localthings/core/class/LocalThingsTransport.php": {
         " mais certificat client refusé par l’appareil (alerte DTLS unknown_ca / 48). ": " Das Client-Zertifikat wurde jedoch vom Gerät abgelehnt (DTLS-Warnung „unknown_ca / 48“). ",
