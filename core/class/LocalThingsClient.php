@@ -746,12 +746,15 @@ class LocalThingsDeviceClient
                 array_unshift($wirePath, $subdeviceUuid);
             }
             $wireHref = '/' . implode('/', $wirePath);
+            $writeMethod = strtolower((string) ($write['method'] ?? 'post'));
             $this->log(
                 'info',
-                '[Command] PUT ' . $wireHref . ' body=' . $this->jsonForLog($write['body'])
+                '[Command] ' . strtoupper($writeMethod) . ' ' . $wireHref
+                    . ' body=' . $this->jsonForLog($write['body'])
             );
-            $writeResult = $this->putCommand(
+            $writeResult = $this->writeCommand(
                 $session,
+                $writeMethod,
                 $write['path'],
                 $subdeviceUuid,
                 $write['body']
@@ -1692,9 +1695,10 @@ class LocalThingsDeviceClient
         unset($device);
     }
 
-    /** Écrit sur l'href réel du sous-équipement avec la méthode CoAP PUT. */
-    private function putCommand(
+    /** Écrit sur l'href réel avec la méthode déclarée par le mapper. */
+    private function writeCommand(
         LocalThingsSession $session,
+        $method,
         $canonicalPath,
         $subdeviceUuid,
         $body
@@ -1702,7 +1706,11 @@ class LocalThingsDeviceClient
         $canonicalPath = array_values((array) $canonicalPath);
         $wirePath = $canonicalPath;
         if ($subdeviceUuid !== '') { array_unshift($wirePath, $subdeviceUuid); }
-        list($code, $response) = $session->put($wirePath, $body, 15.0);
+        if ($method === 'put') {
+            list($code, $response) = $session->put($wirePath, $body, 15.0);
+        } else {
+            list($code, $response) = $session->post($wirePath, $body, 15.0);
+        }
 
         return array('code' => $code, 'response' => $response, 'wire_path' => $wirePath);
     }

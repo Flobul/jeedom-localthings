@@ -134,6 +134,9 @@ if (count($controlsByName['Consigne Zone 2']['actions']) !== 1) {
 }
 $zone2Action = $controlsByName['Consigne Zone 2']['actions'][0];
 $zone2Write = $mapper->buildWrite($zone2Action['extra']['recipe'], 37, $controlResources);
+if (($zone2Write['method'] ?? null) !== 'put') {
+    throw new RuntimeException('EHS commands must use their proven CoAP PUT contract');
+}
 if (($zone2Write['body']['x.com.samsung.da.desired'] ?? null) !== '37') {
     throw new RuntimeException('EHS target temperatures must use the Samsung string payload contract');
 }

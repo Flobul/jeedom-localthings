@@ -451,7 +451,7 @@ class LocalThingsMapper
      * @param array<string,mixed> $recipe Recette d'écriture générée au mapping.
      * @param mixed $value Valeur demandée.
      * @param array<string,array<string,mixed>> $resources État courant des ressources.
-     * @return array{path:string[],body:array<string,mixed>}
+     * @return array{path:string[],body:array<string,mixed>,method:string}
      */
     public function buildWrite($recipe, $value, $resources)
     {
@@ -619,7 +619,33 @@ class LocalThingsMapper
         return array(
             'path' => array_values(array_filter(explode('/', trim($href, '/')), 'strlen')),
             'body' => array($field => $bodyValue),
+            'method' => $this->writeMethodFor($href, $resources),
         );
+    }
+
+    /**
+     * Sélectionne la méthode prouvée pour la famille de ressources concernée.
+     * Les appareils historiques Samsung restent en POST ; seules les surfaces
+     * EHS documentées utilisent PUT.
+     */
+    private function writeMethodFor($href, $resources)
+    {
+        $ehs = isset($resources['/mode/dhw/vs/0'])
+            || isset($resources['/power/dhw/vs/0'])
+            || isset($resources['/temperatures/dhw/vs/0']);
+        if (!$ehs) {
+            return 'post';
+        }
+        $ehsWriteHrefs = array(
+            '/power/vs/0',
+            '/mode/vs/0',
+            '/power/dhw/vs/0',
+            '/mode/dhw/vs/0',
+            '/temperatures/indoor/vs/0',
+            '/temperatures/zone2/indoor/vs/0',
+            '/temperatures/dhw/vs/0',
+        );
+        return in_array($href, $ehsWriteHrefs, true) ? 'put' : 'post';
     }
 
     /**

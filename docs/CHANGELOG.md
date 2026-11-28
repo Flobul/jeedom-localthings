@@ -1,6 +1,10 @@
 # Changelog
 ## Non publié
 
+## Version 0.9.4 (28/11/2026)
+
+- La méthode d’écriture CoAP est désormais choisie selon la famille de l’équipement : les appareils Samsung historiques, notamment les lave-linge, conservent `POST`, tandis que les ressources EHS documentées utilisent `PUT`. Aucun repli automatique n’est effectué après un timeout afin d’éviter une double commande ambiguë.
+
 ## Version 0.9.3 (27/11/2026)
 
 - Les écritures Samsung utilisent désormais la méthode CoAP `PUT` attendue par les ressources opérationnelles, au lieu de `POST`. Pour une PAC derrière une passerelle EHS, l’écriture conserve le chemin préfixé par son UUID et n’est plus rejouée dans l’espace de la passerelle parente. Les consignes EHS utilisent également le format texte attendu par le firmware.

@@ -23,6 +23,16 @@ assertCommandSafety(($rinse['subtype'] ?? '') === 'string', 'Select-backed info 
 assertCommandSafety(($rinse['unit'] ?? '') === '', 'Select-backed info must not keep a numeric unit');
 $rinseRecipe = $rinse['actions'][0]['extra']['recipe'] ?? array();
 assertCommandSafety(($rinseRecipe['allowed'] ?? array()) === array('1', '2', '3'), 'Select recipe must carry its allowed values');
+$washerWrite = $mapper->buildWrite($rinseRecipe, '2', array(
+    '/washer/vs/0' => array(
+        'x.com.samsung.da.rinseCycles' => 2,
+        'x.com.samsung.da.supportedRinseCycles' => array(1, 2, 3),
+    ),
+));
+assertCommandSafety(
+    ($washerWrite['method'] ?? null) === 'post',
+    'Washer commands must retain their proven CoAP POST contract'
+);
 try {
     $mapper->buildWrite($rinseRecipe, 'abc', array('/washer/vs/0' => array()));
     throw new RuntimeException('Out-of-list select value was accepted');
