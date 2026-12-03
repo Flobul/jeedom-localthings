@@ -32,6 +32,7 @@
         "Cet appareil utilise un transport PSK : importez une clé OwnerPSK depuis la sauvegarde iPhone/iPad pour le piloter.": "Este aparato utiliza un transporte PSK: importe una clave OwnerPSK desde la copia de seguridad del iPhone/iPad para controlarlo.",
         "Commande acquittée mais impossible à vérifier sur %s": "Pedido confirmado, pero no se puede comprobar en %s",
         "Commande acquittée mais non appliquée par l’appareil sur %s": "Comando confirmado pero no ejecutado por el dispositivo en %s",
+        "Commande refusée par l’appareil sur %1$s : controlResponse.result=false%2$s": "Comando rechazado por el dispositivo en %1$s: controlResponse.result=false%2$s",
         "Connexion DTLS réussie mais aucun état métier lisible via /device/0 ou /oic/res": "Conexión DTLS realizada con éxito, pero no se puede leer ningún estado operativo a través de /device/0 o /oic/res",
         "Connexion DTLS sans certificat client réussie, mais aucun état exploitable obtenu ; ": "Conexión DTLS sin certificado de cliente realizada con éxito, pero no se ha obtenido ningún estado útil; ",
         "Connexion DTLS sans certificat client échouée": "Error en la conexión DTLS sin certificado de cliente",
