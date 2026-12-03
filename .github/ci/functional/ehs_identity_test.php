@@ -133,12 +133,35 @@ if (count($controlsByName['Consigne Zone 2']['actions']) !== 1) {
     throw new RuntimeException('Writable EHS Zone 2 range must keep its slider');
 }
 $zone2Action = $controlsByName['Consigne Zone 2']['actions'][0];
-$zone2Write = $mapper->buildWrite($zone2Action['extra']['recipe'], 37, $controlResources);
-if (($zone2Write['method'] ?? null) !== 'put') {
-    throw new RuntimeException('EHS commands must use their proven CoAP PUT contract');
+foreach (array('numeric_string', 'integer', 'number', 'same') as $encoding) {
+    foreach (array(INF, -INF, NAN, '1e9999', 'NaN', 'invalid', null, true, array()) as $invalid) {
+        $rejected = false;
+        try {
+            $mapper->buildWrite(array('href' => '/temperatures/dhw/vs/0',
+                'field' => 'x.com.samsung.da.desired', 'encoding' => $encoding), $invalid, array());
+        } catch (InvalidArgumentException $exception) {
+            $rejected = true;
+        }
+        if (!$rejected) {
+            throw new RuntimeException('Invalid EHS temperature must be rejected before encoding: ' . $encoding);
+        }
+    }
 }
-if (($zone2Write['body']['x.com.samsung.da.desired'] ?? null) !== '37') {
-    throw new RuntimeException('EHS target temperatures must use the Samsung string payload contract');
+// Regression from the MIM-H04EN trace: a numeric readback must not become text.
+$mimWrite = $mapper->buildWrite(array('href' => '/temperatures/dhw/vs/0',
+    'field' => 'x.com.samsung.da.desired', 'encoding' => 'numeric_string'), 51,
+    array('/temperatures/dhw/vs/0' => array('x.com.samsung.da.desired' => 50,
+        'x.com.samsung.da.minimum' => 40, 'x.com.samsung.da.maximum' => 63,
+        'x.com.samsung.da.increment' => 1)));
+if ($mimWrite['method'] !== 'post' || $mimWrite['body'] !== array('x.com.samsung.da.desired' => 51)) {
+    throw new RuntimeException('MIM-H04EN numeric desired=50 must produce numeric POST desired=51, never text');
+}
+$zone2Write = $mapper->buildWrite($zone2Action['extra']['recipe'], 37, $controlResources);
+if (($zone2Write['method'] ?? null) !== 'post') {
+    throw new RuntimeException('EHS commands must match the reference CoAP POST contract');
+}
+if (($zone2Write['body']['x.com.samsung.da.desired'] ?? null) !== 37) {
+    throw new RuntimeException('An EHS integer sample must produce an integer target');
 }
 foreach ($controls['entities'] as $entity) {
     if (preg_match('/^(Minimum|Maximum|Incrément|Unité|Type|Condition)/i', $entity['name'])) {
@@ -155,4 +178,72 @@ foreach (array('eco' => 'Éco', 'std' => 'Standard', 'power' => 'Puissance maxim
     }
 }
 
+// Persisted EHS recipes must follow the live sample's type, not the old encoding.
+foreach (array('/temperatures/dhw/vs/0', '/temperatures/zone2/indoor/vs/0',
+    '/temperatures/indoor/vs/0') as $href) {
+    foreach (array('numeric_string', 'integer', 'number', 'same') as $encoding) {
+        $write = $mapper->buildWrite(array('href' => $href,
+            'field' => 'x.com.samsung.da.desired', 'encoding' => $encoding), 51, $controlResources);
+        if ($write['body'] !== array('x.com.samsung.da.desired' => 51)) {
+            throw new RuntimeException('Existing EHS recipe lost integer temperature format: ' . $href);
+        }
+        $write = $mapper->buildWrite(array('href' => $href,
+            'field' => 'x.com.samsung.da.desired', 'encoding' => $encoding), '51.25', $controlResources);
+        if ($write['body'] !== array('x.com.samsung.da.desired' => 51.25)) {
+            throw new RuntimeException('An old EHS encoding truncated a fractional target: ' . $encoding);
+        }
+    }
+    $write = $mapper->buildWrite(array('href' => $href,
+        'field' => 'x.com.samsung.da.desired', 'encoding' => 'numeric_string'), '51.5', $controlResources);
+    if ($write['body'] !== array('x.com.samsung.da.desired' => 51.5)) {
+        throw new RuntimeException('EHS half-degree target was rounded');
+    }
+    foreach (array(
+        array(50.0, 51.0, 51.5),
+        array('50.0', '51.0', '51.5'),
+        array(null, '51.0', '51.5'),
+        array(true, '51.0', '51.5'),
+    ) as $case) {
+        $typedResources = $controlResources;
+        $typedResources[$href]['x.com.samsung.da.desired'] = $case[0];
+        foreach (array('numeric_string', 'integer', 'number', 'same') as $encoding) {
+            foreach (array(array(51, $case[1]), array(51.5, $case[2])) as $target) {
+                $write = $mapper->buildWrite(array('href' => $href,
+                    'field' => 'x.com.samsung.da.desired', 'encoding' => $encoding), $target[0], $typedResources);
+                if ($write['body'] !== array('x.com.samsung.da.desired' => $target[1])) {
+                    throw new RuntimeException('EHS write must preserve the sample type and fractional target: ' . $href);
+                }
+            }
+        }
+    }
+}
+$classic = $mapper->buildWrite(array('href' => '/temperatures/indoor/vs/0',
+    'field' => 'x.com.samsung.da.desired', 'encoding' => 'numeric_string'), 24,
+    array('/temperatures/indoor/vs/0' => array('x.com.samsung.da.desired' => '24')));
+if ($classic['method'] !== 'post' || $classic['body'] !== array('x.com.samsung.da.desired' => '24')) {
+    throw new RuntimeException('Classic AC temperature contract must remain unchanged');
+}
+
+// Old generic power commands must remain useful without changing their IDs.
+$legacyPower = array('href' => '/power/0', 'field' => 'value', 'encoding' => 'bool');
+foreach (array(0 => 'Off', 1 => 'On') as $value => $expected) {
+    $write = $mapper->buildWrite($legacyPower, $value, $controlResources);
+    if ($write['path'] !== array('power', 'vs', '0') || $write['method'] !== 'post'
+        || $write['body'] !== array('x.com.samsung.da.power' => $expected)) {
+        throw new RuntimeException('Legacy EHS power command must target the writable vendor resource');
+    }
+    $nonEhs = array('/power/0' => array('value' => true),
+        '/power/vs/0' => array('x.com.samsung.da.power' => 'On'));
+    $write = $mapper->buildWrite($legacyPower, $value, $nonEhs);
+    if ($write['path'] !== array('power', '0') || $write['method'] !== 'post'
+        || $write['body'] !== array('value' => (bool) $value)) {
+        throw new RuntimeException('Legacy non-EHS power command contract must not change');
+    }
+    $withoutVendor = $controlResources;
+    unset($withoutVendor['/power/vs/0']);
+    $write = $mapper->buildWrite($legacyPower, $value, $withoutVendor);
+    if ($write['path'] !== array('power', '0') || $write['method'] !== 'post') {
+        throw new RuntimeException('Do not invent a vendor resource absent from the device');
+    }
+}
 echo "OK: EHS identity, widget and MIM-H04EN measurements mapped\n";

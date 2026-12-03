@@ -461,6 +461,18 @@ class LocalThingsMapper
         $href = (string) $recipe['href'];
         $field = (string) ($recipe['field'] ?? '');
         $encoding = (string) ($recipe['encoding'] ?? 'same');
+        $ehs = isset($resources['/mode/dhw/vs/0'])
+            || isset($resources['/power/dhw/vs/0'])
+            || isset($resources['/temperatures/dhw/vs/0']);
+        // Compatibilité des commandes d'alimentation EHS déjà installées :
+        // la ressource générique peut acquitter sans piloter la PAC.
+        if ($href === '/power/0' && $field === 'value' && $encoding === 'bool'
+            && $ehs
+            && isset($resources['/power/vs/0']['x.com.samsung.da.power'])) {
+            $href = '/power/vs/0';
+            $field = 'x.com.samsung.da.power';
+            $encoding = 'on_off';
+        }
         $representation = $resources[$href] ?? array();
         if (isset($recipe['allowed'])) {
             $allowed = is_array($recipe['allowed'])
@@ -483,7 +495,32 @@ class LocalThingsMapper
             $value = true;
         }
 
+        // EHS : conserver le type annoncé par la ressource (mbillow #966).
+        // Le MIM-H04EN attend un nombre ; les cartes TP1X renvoient du texte.
+        // Valider avant toute conversion des anciennes recettes (integer, etc.).
+        if ($field === 'x.com.samsung.da.desired'
+            && (in_array($href, array('/temperatures/zone2/indoor/vs/0',
+                '/temperatures/dhw/vs/0'), true)
+                || ($href === '/temperatures/indoor/vs/0' && $ehs))) {
+            $encoding = 'ehs_temperature';
+        }
         switch ($encoding) {
+            case 'ehs_temperature':
+                if (!is_numeric($value) || !is_finite((float) $value)) {
+                    throw new InvalidArgumentException(__('Valeur numérique invalide', __FILE__));
+                }
+                $number = (float) $value;
+                $sample = $representation[$field] ?? null;
+                if (is_float($sample)) {
+                    $bodyValue = $number;
+                } elseif (is_int($sample)) {
+                    $bodyValue = floor($number) === $number
+                        && $number >= PHP_INT_MIN && $number < PHP_INT_MAX
+                        ? (int) $number : $number;
+                } else {
+                    $bodyValue = json_encode($number, JSON_PRESERVE_ZERO_FRACTION);
+                }
+                break;
             case 'bool':
                 $bodyValue = $this->toBoolean($value);
                 break;
@@ -619,33 +656,9 @@ class LocalThingsMapper
         return array(
             'path' => array_values(array_filter(explode('/', trim($href, '/')), 'strlen')),
             'body' => array($field => $bodyValue),
-            'method' => $this->writeMethodFor($href, $resources),
+            // Malgré son nom _async_put, le client de référence émet POST.
+            'method' => 'post',
         );
-    }
-
-    /**
-     * Sélectionne la méthode prouvée pour la famille de ressources concernée.
-     * Les appareils historiques Samsung restent en POST ; seules les surfaces
-     * EHS documentées utilisent PUT.
-     */
-    private function writeMethodFor($href, $resources)
-    {
-        $ehs = isset($resources['/mode/dhw/vs/0'])
-            || isset($resources['/power/dhw/vs/0'])
-            || isset($resources['/temperatures/dhw/vs/0']);
-        if (!$ehs) {
-            return 'post';
-        }
-        $ehsWriteHrefs = array(
-            '/power/vs/0',
-            '/mode/vs/0',
-            '/power/dhw/vs/0',
-            '/mode/dhw/vs/0',
-            '/temperatures/indoor/vs/0',
-            '/temperatures/zone2/indoor/vs/0',
-            '/temperatures/dhw/vs/0',
-        );
-        return in_array($href, $ehsWriteHrefs, true) ? 'put' : 'post';
     }
 
     /**

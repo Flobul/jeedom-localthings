@@ -34,6 +34,11 @@ if (($argv[1] ?? '') === '--serve') {
                 file_put_contents($runtime . '/stale-operation-ran', 'yes');
                 return array('marked' => true);
             }
+            if ($operation === 'apply.then.expire') {
+                file_put_contents($runtime . '/applied-before-deadline', "applied\n", FILE_APPEND);
+                LocalThingsOperationDeadline::sleepMicros(1000000);
+                return array('applied' => true);
+            }
             if ($operation === 'cooperative.sleep') {
                 LocalThingsOperationDeadline::sleepMicros(1000000);
                 return array('slept' => true);
@@ -99,7 +104,20 @@ try {
     $expiredResponse = json_decode((string) fgets($expired), true);
     fclose($expired);
     check(($expiredResponse['error']['code'] ?? '') === 'DEADLINE_EXCEEDED', 'expired request is rejected');
+    check(($expiredResponse['error']['retryable'] ?? null) === true,
+        'A request rejected before its handler starts can be retried safely');
     check(!is_file($runtime . '/stale-operation-ran'), 'expired request handler is never executed');
+
+    try {
+        $client->request('apply.then.expire', array(), 100);
+        check(false, 'An applied operation should still report its expired deadline');
+    } catch (LocalThingsDaemonRemoteException $error) {
+        check($error->remoteCode() === 'DEADLINE_EXCEEDED', 'Post-action deadline code is preserved');
+        check(!$error->retryable(), 'A deadline after a side effect must never invite an action replay');
+    }
+    $client->health();
+    check(file_get_contents($runtime . '/applied-before-deadline') === "applied\n",
+        'An action whose response expires has executed exactly once');
 
     $cooperativeStarted = microtime(true);
     try {

@@ -16,6 +16,11 @@ class cmd {
     public function getSubType() { return $this->testSubtype; }
     public function getId() { return $this->testId; }
     public function getCmdValue() { return $this->testValueCommand; }
+    public $routingEquipment;
+    public $testConfiguration = array();
+    public function getType() { return 'action'; }
+    public function getEqLogic() { return $this->routingEquipment; }
+    public function getConfiguration($key, $default = '') { return $this->testConfiguration[$key] ?? $default; }
 }
 class event {
     public static $events = array();
@@ -44,6 +49,54 @@ try {
     }
     file_put_contents($corePhpPath . '/core.inc.php', "<?php\n");
     require_once $pluginClassPath . '/localthings.class.php';
+
+    // Replay an already-installed action whose old generated recipe lacks UUID.
+    $captureClient = new class extends LocalThingsDeviceClient {
+        public $lastRecipe;
+        public function __construct() {}
+        public function execute($host, $port, $recipe, $value, $bypassRemoteControl = false) {
+            $this->lastRecipe = $recipe;
+            return array('success' => true);
+        }
+    };
+    $daemonClient = new ReflectionProperty('localthings', 'daemonDeviceClient');
+    if (PHP_VERSION_ID < 80100) { $daemonClient->setAccessible(true); }
+    $daemonClient->setValue(null, $captureClient);
+    $uuid = '01234567-89ab-cdef-0123-456789abcdef';
+    $equipment = new class($uuid) {
+        public $uuid;
+        public $applied = false;
+        public function __construct($uuid) { $this->uuid = $uuid; }
+        public function getConfiguration($key, $default = '') {
+            $values = array('subdevice_uuid' => $this->uuid, 'device_type' => 'ehs',
+                'host' => '127.0.0.1', 'port' => 5684);
+            return $values[$key] ?? $default;
+        }
+        public function getCmd($type, $id = '') {
+            if ($id === 'connected') { return new class { public function execCmd() { return 1; } }; }
+            return array();
+        }
+        public function applyCommandResult($result) { $this->applied = true; }
+    };
+    $existingAction = new localthingsCmd();
+    $existingAction->configureTestCommand('select', 42, null);
+    $existingAction->routingEquipment = $equipment;
+    $existingAction->testConfiguration = array('extra' => json_encode(array('recipe' => array(
+        'href' => '/mode/dhw/vs/0', 'field' => 'x.com.samsung.da.modes', 'encoding' => 'same',
+    ))), 'listValue' => 'eco|Éco;std|Standard');
+    $existingAction->executeDirect(array('select' => 'eco'));
+    assertAcCommand(($captureClient->lastRecipe['subdevice_uuid'] ?? '') === $uuid,
+        'Existing actions must inherit their equipment UUID without recreation');
+    assertAcCommand($equipment->applied, 'Successful action results must still be applied');
+    $equipment->uuid = '';
+    $existingAction->testConfiguration['extra'] = json_encode(array('recipe' => array(
+        'href' => '/mode/vs/0', 'field' => 'x.com.samsung.da.modes', 'encoding' => 'same',
+        'subdevice_uuid' => $uuid,
+    )));
+    $existingAction->executeDirect(array('select' => 'eco'));
+    assertAcCommand(($captureClient->lastRecipe['subdevice_uuid'] ?? 'missing') === '',
+        'A parent equipment must never inherit a stale UUID from its recipe');
+    $daemonClient->setValue(null, null);
 
     $merge = new ReflectionMethod('localthings', 'mergeListValueOrder');
     $merged = $merge->invoke(null,

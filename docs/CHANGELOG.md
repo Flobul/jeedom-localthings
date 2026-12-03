@@ -1,6 +1,13 @@
 # Changelog
 ## Non publié
 
+## Version 0.10.0 (03/12/2026)
+
+- Les actions des PAC derrière une passerelle EHS conservent le chemin de leur sous-équipement, y compris avec des commandes déjà installées et après une écriture. Les anciennes commandes d’alimentation utilisent la ressource Samsung pilotable lorsqu’elle est annoncée par la PAC, sans recréer les commandes ni modifier leurs identifiants.
+- Les écritures utilisent de nouveau `POST`, y compris pour les PAC EHS, conformément à la méthode réellement émise par le client de référence. Les consignes EHS conservent le type annoncé par l’appareil : nombre pour les PAC MIM-H04EN, texte décimal pour les modèles qui renvoient du texte. Cette adaptation s’applique aux commandes déjà installées ; sans valeur de référence, le format texte historique est conservé. Les valeurs non numériques ou non finies sont rejetées avant conversion ; les formats des autres familles restent inchangés. Aucun basculement automatique de méthode ne rejoue une commande refusée ou à l’issue incertaine.
+- Un acquittement CoAP contenant un refus explicite de l’appareil (`controlResponse.result=false`) est signalé immédiatement avec son code de refus, sans attendre une vérification qui pourrait annoncer à tort un succès si la valeur était déjà présente. La connexion reste utilisable et la commande n’est pas rejouée.
+- Le démon transmet intégralement ses réponses IPC même si la socket n’accepte qu’une partie des données, avec une attente bornée et sans rejouer la commande. Les erreurs de taille ou d’encodage restent rattachées à la bonne requête ; les erreurs de polling indiquent désormais leur fichier et leur ligne pour faciliter le diagnostic. Une échéance dépassée pendant le traitement n’est plus déclarée réessayable, car l’action peut déjà avoir été appliquée ; seules les requêtes expirées avant leur traitement restent réessayables.
+
 ## Version 0.9.4 (28/11/2026)
 
 - La méthode d’écriture CoAP est désormais choisie selon la famille de l’équipement : les appareils Samsung historiques, notamment les lave-linge, conservent `POST`, tandis que les ressources EHS documentées utilisent `PUT`. Aucun repli automatique n’est effectué après un timeout afin d’éviter une double commande ambiguë.

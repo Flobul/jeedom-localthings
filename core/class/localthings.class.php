@@ -29,7 +29,7 @@ require_once __DIR__ . '/LocalThingsLegacySecret.php';
  */
 class localthings extends eqLogic
 {
-    public static $_pluginVersion = '0.9.4';
+    public static $_pluginVersion = '0.10.0';
     public static $_widgetPossibility = array('custom' => true, 'custom::layout' => true);
     private static $daemonDeviceClient = null;
     private static $discoveryLease = null;
@@ -2705,6 +2705,9 @@ class localthingsCmd extends cmd
         if (!is_array($recipe)) {
             throw new RuntimeException(__('Recette de commande LocalThings absente', __FILE__));
         }
+        // L'équipement est l'autorité du routage, y compris pour les recettes
+        // générées par une ancienne version sans namespace de sous-équipement.
+        $recipe['subdevice_uuid'] = trim((string) $eqLogic->getConfiguration('subdevice_uuid', ''));
         if ($this->getSubType() === 'select') {
             $recipe['allowed'] = localthings::commandAllowedValues(
                 $recipe,

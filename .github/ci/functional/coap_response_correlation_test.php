@@ -112,6 +112,6 @@ $t = new PutTransport();
 $s = new LocalThingsSession($t);
 if ($s->put('/mode/dhw/vs/0', array('x.com.samsung.da.modes' => array('Eco')), 1.0) !== array(68, '')
     || $t->method !== LocalThingsCoap::METHOD_PUT) {
-    throw new Exception('Samsung writes must emit CoAP PUT, method code 0.03');
+    throw new Exception('An explicit put() call must emit CoAP PUT, method code 0.03');
 }
-echo "OK: Samsung resource writes use CoAP PUT\n";
+echo "OK: explicit CoAP PUT transport support (not device method selection)\n";

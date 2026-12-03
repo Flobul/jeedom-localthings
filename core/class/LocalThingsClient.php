@@ -780,6 +780,22 @@ class LocalThingsDeviceClient
                 );
             }
 
+            // Samsung peut acquitter CoAP tout en refusant la commande métier.
+            // Ne pas transformer ce refus en succès si la consigne était déjà
+            // présente, ni rejouer l'écriture ou invalider la session DTLS.
+            $controlResponse = is_array($responseRepresentation)
+                ? ($responseRepresentation['controlResponse'] ?? null) : null;
+            if (is_array($controlResponse) && ($controlResponse['result'] ?? null) === false) {
+                $errorCode = $controlResponse['errorCode'] ?? null;
+                $reason = is_string($errorCode) && preg_match('/^[a-zA-Z0-9_.-]{1,64}$/D', $errorCode)
+                    ? ' (' . $errorCode . ')' : '';
+                throw new LocalThingsCommandRejectedException(sprintf(
+                    __('Commande refusée par l’appareil sur %1$s : controlResponse.result=false%2$s', __FILE__),
+                    $href,
+                    $reason
+                ));
+            }
+
             $verification = $this->verifyWrite(
                 $session,
                 $wirePath,
@@ -800,6 +816,9 @@ class LocalThingsDeviceClient
                 ? $this->readResources($session)
                 : $this->readResources($session, array($subdeviceUuid, 'device', '0'));
             $mapped = $this->mapper->map($resources);
+            if ($subdeviceUuid !== '') {
+                self::decorateSubdeviceActions($mapped['entities'], $subdeviceUuid);
+            }
             $keepAlive = true;
             return array(
                 'success' => true,
@@ -1727,9 +1746,12 @@ class LocalThingsDeviceClient
     private static function decorateSubdeviceActions(&$entities, $subdeviceUuid)
     {
         foreach ($entities as &$entity) {
-            foreach ($entity['actions'] ?? array() as &$action) {
-                if (isset($action['recipe']) && is_array($action['recipe'])) {
-                    $action['recipe']['subdevice_uuid'] = $subdeviceUuid;
+            if (!isset($entity['actions']) || !is_array($entity['actions'])) {
+                continue;
+            }
+            foreach ($entity['actions'] as &$action) {
+                if (isset($action['extra']['recipe']) && is_array($action['extra']['recipe'])) {
+                    $action['extra']['recipe']['subdevice_uuid'] = $subdeviceUuid;
                 }
             }
             unset($action);

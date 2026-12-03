@@ -857,7 +857,9 @@ class LocalThingsCoap
 class LocalThingsOperationDeadlineExceeded extends RuntimeException
 {
     public function remoteCode() { return 'DEADLINE_EXCEEDED'; }
-    public function retryable() { return true; }
+    // Une échéance levée pendant le traitement ne prouve pas l'absence d'effet.
+    // Les requêtes expirées avant traitement sont rejetées séparément par le démon.
+    public function retryable() { return false; }
     public function phase() { return 'ipc'; }
 }
 

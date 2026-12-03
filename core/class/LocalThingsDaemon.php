@@ -45,7 +45,8 @@ class LocalThingsDaemon
                     try {
                         call_user_func($this->tick);
                     } catch (Throwable $error) {
-                        $this->log('error', '[Daemon] Poll : ' . $error->getMessage());
+                        $this->log('error', '[Daemon] Poll : ' . $error->getMessage()
+                            . ' [' . basename($error->getFile()) . ':' . $error->getLine() . ']');
                     }
                 }
                 if ($now - $lastHeartbeat >= 2.0) {
@@ -185,12 +186,46 @@ class LocalThingsDaemon
             'ok' => (bool) $ok,
             'result' => $ok ? $result : null,
             'error' => $ok ? null : $error,
-        ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        ), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         if (!is_string($frame) || strlen($frame) + 1 > self::MAX_FRAME_BYTES) {
-            $frame = '{"v":1,"id":"","ok":false,"result":null,"error":{"code":"RESPONSE_TOO_LARGE","message":"Réponse IPC trop volumineuse","retryable":false,"phase":"ipc"}}';
+            $encodingFailed = !is_string($frame);
+            $frame = json_encode(array(
+                'v' => 1, 'id' => (string) $id, 'ok' => false, 'result' => null,
+                'error' => array(
+                    'code' => $encodingFailed ? 'RESPONSE_ENCODING_FAILED' : 'RESPONSE_TOO_LARGE',
+                    'message' => $encodingFailed ? 'Encodage de la réponse IPC impossible' : 'Réponse IPC trop volumineuse',
+                    'retryable' => false, 'phase' => 'ipc',
+                ),
+            ));
         }
-        @fwrite($connection, $frame . "\n");
-        @fflush($connection);
+        // Une écriture de socket peut être partielle. Ne fermer qu'après la
+        // trame complète, sans jamais réexécuter le handler pour la renvoyer.
+        $data = $frame . "\n";
+        $length = strlen($data);
+        $offset = 0;
+        $deadline = microtime(true) + 5.0;
+        stream_set_blocking($connection, false);
+        while ($offset < $length && !feof($connection)) {
+            $remaining = $deadline - microtime(true);
+            if ($remaining <= 0) { break; }
+            $read = null;
+            $write = array($connection);
+            $except = null;
+            $wait = min(0.2, $remaining);
+            $ready = @stream_select($read, $write, $except, 0, (int) ($wait * 1000000));
+            if ($ready === false) {
+                usleep(1000);
+                continue;
+            }
+            if ($ready === 0) { continue; }
+            $written = @fwrite($connection, substr($data, $offset));
+            if ($written === false) { break; }
+            if ($written === 0) { usleep(1000); }
+            $offset += $written;
+        }
+        if ($offset !== $length) {
+            $this->log('warning', '[Daemon] Réponse IPC non transmise intégralement; opération non rejouée');
+        }
     }
 
     private function writeHeartbeat()
