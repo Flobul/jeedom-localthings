@@ -1339,7 +1339,7 @@ class LocalThingsDeviceClient
             }
             $keepAlive = true;
         }
-        $this->log('info', '[Session] host=' . $host . ' port=' . (int) $port
+        $this->log($sessionSource === 'new' ? 'info' : 'debug', '[Session] host=' . $host . ' port=' . (int) $port
             . ' localPort=' . $session->localPort()
             . ' source=' . $sessionSource
             . ' mode=' . $this->sessionAuthMode($host, $readOnly));
@@ -1347,7 +1347,7 @@ class LocalThingsDeviceClient
         $stage = 'négociation DTLS';
         try {
             if ($session->isConnected()) {
-                $this->log('info', '[Session] host=' . $host . ' port=' . (int) $port
+                $this->log('debug', '[Session] host=' . $host . ' port=' . (int) $port
                     . ' négociation omise, session maintenue réutilisée');
             } else {
             $this->log(
@@ -1398,7 +1398,7 @@ class LocalThingsDeviceClient
                     $resources = $this->readOnlyResources($session, $resourceBudget ?? ($includeIdentity ? 240.0 : 25.0), true);
                 }
             }
-            $this->log('info', '[Refresh] host=' . $host . ' port=' . (int) $port
+            $this->log($individualFallback ? 'info' : 'debug', '[Refresh] host=' . $host . ' port=' . (int) $port
                 . ' stage=' . ($individualFallback ? 'individual_fallback' : 'direct')
                 . ' resources=' . count($resources)
                 . ' duration=' . $this->durationMs($resourceStart) . ' ms');
@@ -1482,7 +1482,7 @@ class LocalThingsDeviceClient
                 ? __('[Discovery] Identité reçue : modèle=%1$s, type=%2$s, série=%3$s, identifiant=%4$s, ressources=%5$d, commandes=%6$d', __FILE__)
                 : __('[Refresh] État reçu : modèle=%1$s, type=%2$s, série=%3$s, identifiant=%4$s, ressources=%5$d, commandes=%6$d', __FILE__);
             $this->log(
-                'info',
+                $includeIdentity ? 'info' : 'debug',
                 sprintf(
                     $snapshotLog,
                     $model !== '' ? $model : __('inconnu', __FILE__),
@@ -1549,7 +1549,7 @@ class LocalThingsDeviceClient
             $keepAlive = false;
             throw $exception;
         } finally {
-            $this->log('info', '[Refresh] host=' . $host . ' port=' . (int) $port
+            $this->log('debug', '[Refresh] host=' . $host . ' port=' . (int) $port
                 . ' total_duration=' . $this->durationMs($started) . ' ms');
             if ($connectedSession !== null) {
                 // La session appartient à l'appelant (diagnostic ou passerelle racine).
@@ -1575,7 +1575,7 @@ class LocalThingsDeviceClient
         $href = '/' . implode('/', $path);
         list($code, $payload) = $session->get($path, 35.0);
         $this->log(
-            'info',
+            ($code >> 5) === 2 ? 'debug' : 'info',
             '[CoAP] GET ' . $href . ' -> ' . LocalThingsCoap::formatCode($code)
             . ', ' . strlen($payload) . ' octets'
         );

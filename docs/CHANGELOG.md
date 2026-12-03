@@ -1,6 +1,15 @@
 # Changelog
 ## Non publié
 
+## Version 0.10.1 (03/12/2026)
+
+- Après la fusion des traductions demandées par une préparation de release autorisée, l’automatisation attend la réussite de la CI du commit exact puis relance explicitement l’évaluation de publication. Les traductions incomplètes, un commit devenu obsolète ou une CI en échec continuent de bloquer la publication.
+- Le widget réfrigérateur arrondit les valeurs affichées selon le pas du curseur, distingue les consignes et les portes de chaque compartiment et privilégie les températures explicitement identifiées dans sa synthèse, sans supprimer les commandes ni les mesures secondaires.
+- Les listes de fonctions techniques du réfrigérateur ne créent plus un faux choix de mode chauffage/climatisation. Les commandes déjà installées ne peuvent plus envoyer ces fonctions comme modes ; les véritables choix de zone flexible et de vacances restent disponibles lorsqu’ils sont annoncés par l’appareil.
+- La liste des commandes peut être filtrée simultanément par ID, nom et type, y compris après l’ajout ou la modification d’une ligne.
+- Les relevés de routine réussis sur une session maintenue passent en debug ; les commandes, nouvelles connexions et diagnostics restent visibles. Une coupure n’émet un avertissement qu’au troisième échec consécutif, une seule fois jusqu’au retour de la communication.
+- Le widget PAC EHS affiche la puissance instantanée et la température extérieure dans ses mesures principales lorsque ces informations sont disponibles.
+
 ## Version 0.10.0 (03/12/2026)
 
 - Les actions des PAC derrière une passerelle EHS conservent le chemin de leur sous-équipement, y compris avec des commandes déjà installées et après une écriture. Les anciennes commandes d’alimentation utilisent la ressource Samsung pilotable lorsqu’elle est annoncée par la PAC, sans recréer les commandes ni modifier leurs identifiants.

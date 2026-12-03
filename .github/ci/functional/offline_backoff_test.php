@@ -23,8 +23,10 @@ class config
 
 class log
 {
+    public static $entries = array();
     public static function add($plugin, $level, $message)
     {
+        self::$entries[] = array('level' => $level, 'message' => $message);
     }
 }
 
@@ -146,6 +148,9 @@ try {
     eqLogic::$testEquipment = array($equipment);
 
     localthings::pollDirect();
+    if (array_column(log::$entries, 'level') !== array('info')) {
+        throw new RuntimeException('An isolated first polling failure must remain INFO');
+    }
 
     if ((int) $equipment->configuration['offline_retry_failures'] !== 1) {
         throw new RuntimeException(
@@ -180,7 +185,26 @@ try {
         throw new RuntimeException('Second consecutive transient OwnerPSK timeout must mark the device offline; failures=' . json_encode($equipment->configuration));
     }
 
-    echo "LocalThings offline retry transient OwnerPSK transition: OK\n";
+    if (log::$entries[count(log::$entries) - 1]['level'] !== 'info') {
+        throw new RuntimeException('The second consecutive failure must remain INFO');
+    }
+    foreach (array('warning', 'info') as $expectedLevel) {
+        $equipment->configuration['last_refresh'] = 0;
+        localthings::pollDirect();
+        if (log::$entries[count(log::$entries) - 1]['level'] !== $expectedLevel) {
+            throw new RuntimeException('Only the third consecutive failure must emit a WARNING');
+        }
+    }
+    $equipment->setFailRefresh(false);
+    $equipment->configuration['last_refresh'] = 0;
+    localthings::pollDirect();
+    $equipment->setFailRefresh(true);
+    $equipment->configuration['last_refresh'] = 0;
+    localthings::pollDirect();
+    if (log::$entries[count(log::$entries) - 1]['level'] !== 'info') {
+        throw new RuntimeException('Recovery must reset the warning threshold');
+    }
+    echo "LocalThings offline retry transient OwnerPSK transition and polling log threshold: OK\n";
 } finally {
     $iterator = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator($sandbox, FilesystemIterator::SKIP_DOTS),

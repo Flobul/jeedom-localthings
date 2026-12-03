@@ -224,6 +224,10 @@ class LocalThingsWidget
                 ? 'details'
                 : 'hidden';
         }
+        if ($profile['type'] === 'ehs' && in_array(self::statusSlot($entityKey, $name, 'ehs'),
+            array('instant_power', 'outdoor_temperature'), true)) {
+            return 'status';
+        }
         if (self::energyRole($entityKey, $name) !== '') {
             return 'energy';
         }
@@ -438,6 +442,45 @@ class LocalThingsWidget
         return '';
     }
 
+    /** Masque uniquement les anciennes listes de capacités prises pour des modes. */
+    public static function hideRefrigeratorMode($deviceType, $entityKey, $listValue)
+    {
+        if ($deviceType !== 'refrigerator'
+            || preg_match('/^mode_(?:vs_)?\d+_modes_/', (string) $entityKey) !== 1) { return false; }
+        $values = array();
+        foreach (explode(';', (string) $listValue) as $entry) {
+            $value = trim(explode('|', $entry, 2)[0]);
+            if ($value !== '') { $values[] = $value; }
+        }
+        if (!$values) { return false; }
+        foreach ($values as $value) {
+            if (preg_match('/^(?:HOMECARE_|ENERGY_REPORT_|[0-9]+K_REF_|SUPPORT_|WATERFILTER_|DEFROST_BLOCK_|CVN_)/', $value)) {
+                continue;
+            }
+            if (strpos($value, 'RVACATION_') === 0 && !in_array('RVACATION_ON', $values, true)) { continue; }
+            return false;
+        }
+        return true;
+    }
+
+    /** Les mesures génériques restent en Informations si les deux compartiments sont identifiés. */
+    public static function redundantRefrigeratorTemperatures($deviceType, array $visibleInfoKeys)
+    {
+        if ($deviceType !== 'refrigerator') { return array(); }
+        $compartments = array();
+        $generic = array();
+        foreach ($visibleInfoKeys as $key) {
+            if (self::statusSlot($key) !== 'temperature') { continue; }
+            $slot = self::statusDeduplicationKey($deviceType, $key);
+            if (in_array($slot, array('temperature:fridge', 'temperature:freezer'), true)) {
+                $compartments[$slot] = true;
+            } else {
+                $generic[$key] = true;
+            }
+        }
+        return count($compartments) === 2 ? $generic : array();
+    }
+
     /** Prefer Samsung's working mode resource when both representations are exposed. */
     public static function redundantClimateModes($type, array $visibleActionKeys)
     {
@@ -515,10 +558,15 @@ class LocalThingsWidget
         if (strpos($identity, 'delay_') !== false) {
             return array('label' => __('Fin différée', __FILE__), 'icon' => 'fas fa-clock', 'asset' => '');
         }
-        if (strpos($identity, 'temperature_desired') !== false || strpos($identity, 'setpoint') !== false) {
-            return $deviceType === 'refrigerator'
-                ? array('label' => __('Consigne', __FILE__), 'icon' => 'fas fa-bullseye', 'asset' => '')
-                : array('label' => __('Consigne', __FILE__), 'icon' => '', 'asset' => 'temperature.svg');
+        if (preg_match('/(?:temperature_desired|temperatureitem.*desired|setpoint)/', $identity)) {
+            if ($deviceType === 'refrigerator') {
+                $label = preg_match('/(?:freezer|cong[eé]lateur)/u', $identity)
+                    ? __('Consigne congélateur', __FILE__)
+                    : (preg_match('/(?:fridge|cooler|r[eé]frig[eé]rateur)/u', $identity)
+                        ? __('Consigne réfrigérateur', __FILE__) : __('Consigne', __FILE__));
+                return array('label' => $label, 'icon' => 'fas fa-bullseye', 'asset' => '');
+            }
+            return array('label' => __('Consigne', __FILE__), 'icon' => '', 'asset' => 'temperature.svg');
         }
         if (strpos($identity, 'drylevel') !== false) {
             return array('label' => __('Niveau de séchage', __FILE__), 'icon' => 'fas fa-layer-group', 'asset' => '');
@@ -557,7 +605,7 @@ class LocalThingsWidget
             return array('label' => __('Puissance', __FILE__), 'icon' => 'fas fa-fire', 'asset' => '');
         }
 
-        $statusSlot = self::statusSlot($entityKey, $name);
+        $statusSlot = self::statusSlot($entityKey, $name, $deviceType);
         $statusPresentations = array(
             'state' => array('label' => __('État', __FILE__), 'icon' => 'fas fa-info-circle', 'asset' => ''),
             'remaining' => array('label' => __('Temps restant', __FILE__), 'icon' => 'fas fa-hourglass-half', 'asset' => ''),
@@ -569,8 +617,11 @@ class LocalThingsWidget
             'quality' => array('label' => __('Qualité de l’air', __FILE__), 'icon' => 'fas fa-wind', 'asset' => ''),
             'level' => array('label' => __('Niveau', __FILE__), 'icon' => 'fas fa-water', 'asset' => ''),
             'battery' => array('label' => __('Batterie', __FILE__), 'icon' => 'fas fa-battery-half', 'asset' => ''),
+            'instant_power' => array('label' => __('Puissance instantanée', __FILE__), 'icon' => 'fas fa-bolt', 'asset' => ''),
+            'outdoor_temperature' => array('label' => __('Température extérieure', __FILE__), 'icon' => 'fas fa-temperature-low', 'asset' => ''),
         );
-        if ($group === 'status' && isset($statusPresentations[$statusSlot])) {
+        if (($group === 'status' || ($deviceType === 'refrigerator' && $group === 'details'))
+            && isset($statusPresentations[$statusSlot])) {
             if ($deviceType === 'refrigerator' && in_array($statusSlot, array('door', 'temperature'), true)) {
                 $isFreezer = preg_match('/(?:freezer|cong[eé]lateur)/u', $identity);
                 $isFridge = preg_match('/(?:fridge|cooler|r[eé]frig[eé]rateur)/u', $identity);
@@ -659,11 +710,19 @@ class LocalThingsWidget
      * @param string $name Nom visible de la commande.
      * @return string Emplacement reconnu, ou chaîne vide.
      */
-    public static function statusSlot($entityKey, $name = '')
+    public static function statusSlot($entityKey, $name = '', $deviceType = '')
     {
         $identity = self::commandIdentity($entityKey, $name);
         if (self::isTechnicalDetail($identity) || strpos($identity, 'airqualitystandard') !== false) {
             return '';
+        }
+        if ($deviceType === 'ehs') {
+            if (self::energyRole($entityKey, $name) === 'current_power') {
+                return 'instant_power';
+            }
+            if (preg_match('/^temperatures?_(?:outside|outdoor)_(?:vs_)?\d+_current_/', $identity)) {
+                return 'outdoor_temperature';
+            }
         }
         if (preg_match('/(?:remainingtime|remaining[ _-]time|temps restant|completiontime)/', $identity)) {
             return 'remaining';
@@ -710,12 +769,17 @@ class LocalThingsWidget
      */
     public static function statusDeduplicationKey($deviceType, $entityKey, $name = '')
     {
-        $slot = self::statusSlot($entityKey, $name);
+        $slot = self::statusSlot($entityKey, $name, $deviceType);
         if (
             self::profile($deviceType)['type'] !== 'refrigerator'
             || !in_array($slot, array('door', 'temperature'), true)
         ) {
             return $slot;
+        }
+        if ($slot === 'temperature') {
+            $identity = self::commandIdentity($entityKey, $name);
+            if (preg_match('/(?:freezer|cong[eé]lateur)/u', $identity)) { return 'temperature:freezer'; }
+            if (preg_match('/(?:fridge|cooler|r[eé]frig[eé]rateur)/u', $identity)) { return 'temperature:fridge'; }
         }
         $identity = trim((string) $entityKey);
         if ($identity === '') {
@@ -727,7 +791,7 @@ class LocalThingsWidget
     /** Nombre maximal d'états principaux selon le profil d'appareil. */
     public static function statusLimit($deviceType)
     {
-        return self::profile($deviceType)['type'] === 'refrigerator' ? 4 : 3;
+        return self::profile($deviceType)['type'] === 'refrigerator' ? 4 : ($deviceType === 'ehs' ? 5 : 3);
     }
 
     /**
@@ -740,7 +804,7 @@ class LocalThingsWidget
      */
     public static function statusPriority($deviceType, $entityKey, $name = '')
     {
-        $slot = self::statusSlot($entityKey, $name);
+        $slot = self::statusSlot($entityKey, $name, $deviceType);
         $deviceType = self::profile($deviceType)['type'];
         $identity = self::commandIdentity($entityKey, $name);
         $priorities = array(
@@ -749,6 +813,8 @@ class LocalThingsWidget
             'progress' => 30,
             'power' => 35,
             'temperature' => 40,
+            'outdoor_temperature' => 42,
+            'instant_power' => 45,
             'door' => 50,
             'humidity' => 60,
             'quality' => 70,

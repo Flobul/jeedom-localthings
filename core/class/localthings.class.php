@@ -29,7 +29,7 @@ require_once __DIR__ . '/LocalThingsLegacySecret.php';
  */
 class localthings extends eqLogic
 {
-    public static $_pluginVersion = '0.10.0';
+    public static $_pluginVersion = '0.10.1';
     public static $_widgetPossibility = array('custom' => true, 'custom::layout' => true);
     private static $daemonDeviceClient = null;
     private static $discoveryLease = null;
@@ -1584,7 +1584,10 @@ class localthings extends eqLogic
                     LocalThingsOfflineBackoff::nextFailureCount($failureCount)
                 );
                 $eqLogic->save(true);
-                log::add(__CLASS__, 'warning', $eqLogic->getHumanName() . ' : ' . $exception->getMessage());
+                // Alerter une seule fois au 3e échec consécutif, pas au premier
+                // incident rattrapable ni à chaque relevé de la même coupure.
+                log::add(__CLASS__, $failureCount === 2 ? 'warning' : 'info',
+                    $eqLogic->getHumanName() . ' : ' . $exception->getMessage());
             }
         }
     }
@@ -2115,13 +2118,20 @@ class localthings extends eqLogic
             if ($candidate->getIsVisible()) { $visibleKeys[] = (string) $candidate->getConfiguration('entityKey', ''); }
         }
         $redundantModes = LocalThingsWidget::redundantClimateModes($profile['type'], $visibleKeys);
+        $visibleInfoKeys = array();
+        foreach ($this->getCmd('info') as $candidate) {
+            if ($candidate->getIsVisible()) { $visibleInfoKeys[] = (string) $candidate->getConfiguration('entityKey', ''); }
+        }
+        $redundantTemperatures = LocalThingsWidget::redundantRefrigeratorTemperatures($profile['type'], $visibleInfoKeys);
 
         foreach ($this->getCmd('action') as $command) {
             if (!$command->getIsVisible()) {
                 continue;
             }
             $entityKey = (string) $command->getConfiguration('entityKey', '');
-            if (isset($redundantModes[$entityKey])) { continue; }
+            if (isset($redundantModes[$entityKey]) || LocalThingsWidget::hideRefrigeratorMode(
+                $profile['type'], $entityKey, $command->getConfiguration('listValue', '')
+            )) { continue; }
             $group = LocalThingsWidget::group(
                 $profile['type'],
                 $entityKey,
@@ -2150,7 +2160,9 @@ class localthings extends eqLogic
                 continue;
             }
             $entityKey = (string) $command->getConfiguration('entityKey', '');
-            if (isset($redundantModes[$entityKey])) { continue; }
+            if (isset($redundantModes[$entityKey]) || LocalThingsWidget::hideRefrigeratorMode(
+                $profile['type'], $entityKey, $command->getConfiguration('listValue', '')
+            )) { continue; }
             $group = LocalThingsWidget::group(
                 $profile['type'],
                 $entityKey,
@@ -2164,6 +2176,10 @@ class localthings extends eqLogic
             }
             if (!isset($sections[$group])) {
                 $group = 'details';
+            }
+            if (isset($redundantTemperatures[$entityKey])) {
+                $sections['details'][] = $command;
+                continue;
             }
             if ($group === 'status') {
                 $statusCandidates[] = $command;
@@ -2496,7 +2512,7 @@ class localthings extends eqLogic
         $subType = preg_replace('/[^a-z0-9_-]/i', '', (string) $subType);
         $entityKey = (string) $command->getConfiguration('entityKey', '');
         $statusSlot = $group === 'status'
-            ? LocalThingsWidget::statusSlot($entityKey, $command->getName())
+            ? LocalThingsWidget::statusSlot($entityKey, $command->getName(), $deviceType)
             : '';
         $isPercentage = $command->getType() === 'info'
             && $command->getSubType() === 'numeric'
@@ -2532,6 +2548,7 @@ class localthings extends eqLogic
             $unit = (string) $command->getUnite();
             if ($unit === '' && is_object($state)) { $unit = (string) $state->getUnite(); }
             $sliderValue = '<output class="localthings-slider-value" aria-live="polite" data-state-cmd_id="' . $stateId
+                . '" data-step="' . htmlspecialchars((string) $command->getConfiguration('step', ''), ENT_QUOTES, 'UTF-8')
                 . '" data-unit="' . htmlspecialchars($unit, ENT_QUOTES, 'UTF-8') . '">'
                 . htmlspecialchars(is_numeric($value) ? $value . ($unit !== '' ? ' ' . $unit : '') : '—', ENT_QUOTES, 'UTF-8') . '</output>';
         }

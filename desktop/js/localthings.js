@@ -4,6 +4,7 @@
   const root = document.getElementById("div_localthings");
   const endpoint = "plugins/localthings/core/ajax/localthings.ajax.php";
   if (!root) return;
+  initCommandFilters();
 
   function ajax(action, data, success, failure) {
     domUtils.ajax({
@@ -654,6 +655,36 @@
   });
 })();
 
+function initCommandFilters() {
+  const table = document.getElementById("table_cmd");
+  if (!table || table.dataset.localthingsFilters === "1") return;
+  table.dataset.localthingsFilters = "1";
+  table.addEventListener("input", filterLocalThingsCommands);
+  table.addEventListener("change", filterLocalThingsCommands);
+}
+
+function filterLocalThingsCommands() {
+  const table = document.getElementById("table_cmd");
+  if (!table) return;
+  const normalize = value => String(value || "").normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const filters = {};
+  table.querySelectorAll("[data-command-filter]").forEach(input => {
+    filters[input.getAttribute("data-command-filter")] = normalize(input.value);
+  });
+  table.querySelectorAll("tbody tr.cmd").forEach(row => {
+    const name = row.querySelector('.cmdAttr[data-l1key="name"]');
+    const type = row.querySelector('.cmdAttr[data-l1key="type"]');
+    const subType = row.querySelector('.cmdAttr[data-l1key="subType"]');
+    const typeText = [type, subType].filter(Boolean).map(select => {
+      const selected = select.selectedOptions && select.selectedOptions[0];
+      return String(select.value || "") + " " + (selected ? selected.textContent : "");
+    }).join(" ");
+    const values = {id: row.dataset.cmd_id, name: name ? name.value : "", type: typeText};
+    row.hidden = Object.keys(filters).some(key => filters[key] && !normalize(values[key]).includes(filters[key]));
+  });
+}
+
 function initCommandOrdering(tbody) {
   if (!tbody || tbody.dataset.localthingsSortable === "1" || typeof Sortable === "undefined") return;
   tbody.dataset.localthingsSortable = "1";
@@ -756,6 +787,8 @@ function addCmdToTable(_cmd) {
   const tbody = document.querySelector("#table_cmd tbody");
   tbody.appendChild(row);
   initCommandOrdering(tbody);
+  initCommandFilters();
+  filterLocalThingsCommands();
   jeedom.eqLogic.buildSelectCmd({
     id: document.querySelector('.eqLogicAttr[data-l1key="id"]')?.jeeValue(),
     filter: { type: "info" },
@@ -767,6 +800,7 @@ function addCmdToTable(_cmd) {
       row.setJeeValues(_cmd, ".cmdAttr");
       jeedom.cmd.changeType(row, init(_cmd.subType));
       renderSelectValueOrder(row);
+      filterLocalThingsCommands();
     },
   });
 }

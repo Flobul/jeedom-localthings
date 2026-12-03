@@ -49,6 +49,9 @@ run_discovery_test() {
 
 run_test "LocalThings mapper and equipment profile" php .github/ci/functional/ehs_identity_test.php
 run_test "Refrigerator widget keeps distinct door states" php .github/ci/functional/refrigerator_widget_test.php
+run_test "Refrigerator metadata modes and independent door fields" php .github/ci/functional/refrigerator_semantics_test.php
+run_test "Refrigerator display semantics and EHS primary measurements" php .github/ci/functional/widget_feedback_test.php
+run_test "Routine refresh log levels preserve error visibility" php .github/ci/functional/routine_logging_test.php
 run_test "Air-conditioner custom and advanced commands survive synchronization" php .github/ci/functional/airconditioner_commands_test.php
 run_test "CoAP response correlation, retries and block transfer" php .github/ci/functional/coap_response_correlation_test.php
 run_test "UDP relay and DTLS peer pinning" php .github/ci/functional/udp_relay_test.php

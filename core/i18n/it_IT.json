@@ -142,6 +142,8 @@
         "Impossible d’ouvrir l’écouteur de callback legacy 8889.": "Impossibile aprire il listener di callback legacy 8889."
     },
     "plugins/localthings/core/class/LocalThingsMapper.php": {
+        "Porte du réfrigérateur": "Porta del frigorifero",
+        "Porte du congélateur": "Porta del congelatore",
         "%1$s à %2$s": "Da %1$s a %2$s",
         "%1$s — déclenchée le %2$s": "%1$s — attivata il %2$s",
         "Active": "Attiva",
@@ -672,6 +674,10 @@
         "Écriture du fichier incomplète": "Scrittura del file incompleta"
     },
     "plugins/localthings/core/class/LocalThingsWidget.php": {
+        "Consigne congélateur": "Setpoint congelatore",
+        "Consigne réfrigérateur": "Setpoint frigorifero",
+        "Puissance instantanée": "Potenza istantanea",
+        "Température extérieure": "Temperatura esterna",
         "Add Wash": "Aggiungi lavaggio",
         "Adoucissant": "Ammorbidente",
         "Adoucissant restant": "Ammorbidente residuo",
@@ -996,6 +1002,10 @@
         "État du transport local, des certificats et des équipements Samsung.": "Stato dei trasporti locali, dei certificati e delle apparecchiature Samsung."
     },
     "plugins/localthings/desktop/php/localthings.php": {
+        "Filtrer par ID": "Filtra per ID",
+        "Filtrer par nom": "Filtra per nome",
+        "Filtrer par type": "Filtra per tipo",
+        "ID": "ID",
         "401 - Accès non autorisé": "401 - Accesso non autorizzato",
         "Accès à l’appareil": "Accesso al dispositivo",
         "Actions": "Stock",

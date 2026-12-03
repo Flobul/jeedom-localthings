@@ -336,6 +336,12 @@ $eqLogics = eqLogic::byType($plugin->getId());
                                 <th>{{État}}</th>
                                 <th>{{Actions}}</th>
                             </tr>
+                            <tr class="localthings-command-filters">
+                                <th class="hidden-xs"><input type="search" class="form-control input-sm" data-command-filter="id" aria-label="{{Filtrer par ID}}" placeholder="{{ID}}"></th>
+                                <th><input type="search" class="form-control input-sm" data-command-filter="name" aria-label="{{Filtrer par nom}}" placeholder="{{Nom}}"></th>
+                                <th><input type="search" class="form-control input-sm" data-command-filter="type" aria-label="{{Filtrer par type}}" placeholder="{{Type}}"></th>
+                                <th colspan="3"></th>
+                            </tr>
                         </thead>
                         <tbody></tbody>
                     </table>

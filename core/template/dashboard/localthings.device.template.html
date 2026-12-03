@@ -157,7 +157,15 @@
         var show = function (value) {
             if (Array.isArray(value)) value = value[0];
             var number = value == null || String(value).trim() === '' ? NaN : Number(String(value).replace(',', '.'));
-            output.textContent = isFinite(number) ? String(number) + (output.dataset.unit ? ' ' + output.dataset.unit : '') : '—';
+            var stepText = String(output.dataset.step || '').replace(',', '.').toLowerCase();
+            var step = Number(stepText);
+            var decimals = 10;
+            if (isFinite(step) && step > 0) {
+                var parts = stepText.split('e');
+                var fraction = (parts[0].split('.')[1] || '').length;
+                decimals = Math.max(0, Math.min(12, fraction - Number(parts[1] || 0)));
+            }
+            output.textContent = isFinite(number) ? String(Number(number.toFixed(decimals))) + (output.dataset.unit ? ' ' + output.dataset.unit : '') : '—';
         };
         frame.addEventListener('input', function (event) {
             if (event.target.matches('input')) show(event.target.value);

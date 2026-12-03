@@ -254,7 +254,11 @@ class LocalThingsMapper
                     : $this->unit($href, $field, $representation, $rawValue);
                 $entity = array(
                     'key' => $key,
-                    'name' => $this->humanName($href, $field),
+                    'name' => $href === '/mode/vs/0' && $field === 'x.com.samsung.da.modes'
+                        && count($actions) === 0
+                        && count($this->readOnlyModeTokens($representation)) > 0
+                        ? __('Mode', __FILE__)
+                        : $this->humanName($href, $field),
                     'platform' => $this->platform($href, $field, $rawValue, $actions),
                     'type' => 'info',
                     'subtype' => $subtype,
@@ -474,6 +478,15 @@ class LocalThingsMapper
             $encoding = 'on_off';
         }
         $representation = $resources[$href] ?? array();
+        if ($href === '/mode/vs/0' && $field === 'x.com.samsung.da.modes') {
+            // Les scénarios peuvent conserver une recette créée avant le filtrage.
+            $modeRepresentation = $representation;
+            $modeRepresentation[$field] = is_scalar($value) ? array((string) $value) : array();
+            if (!is_scalar($value)
+                || in_array((string) $value, $this->readOnlyModeTokens($modeRepresentation), true)) {
+                throw new InvalidArgumentException(__('Valeur absente de la liste autorisée', __FILE__));
+            }
+        }
         if (isset($recipe['allowed'])) {
             $allowed = is_array($recipe['allowed'])
                 ? array_map('strval', $recipe['allowed'])
@@ -1481,10 +1494,39 @@ class LocalThingsMapper
                     && !in_array('Quiet', $options, true)) {
                     $options[] = 'Quiet';
                 }
+                if ($href === '/mode/vs/0' && $field === 'x.com.samsung.da.modes') {
+                    $options = array_values(array_diff($options, $this->readOnlyModeTokens($representation)));
+                }
                 return $options;
             }
         }
         return array();
+    }
+
+    /**
+     * Identifie les déclarations de fonctions qui ne sont pas des modes à écrire.
+     * RVACATION_OFF seul ne prouve pas que le firmware permet d'activer les vacances.
+     *
+     * @param array<string,mixed> $representation Représentation du mode Samsung.
+     * @return string[] Jetons à conserver en lecture seule.
+     */
+    private function readOnlyModeTokens($representation)
+    {
+        $supported = array_merge(
+            (array) ($representation['x.com.samsung.da.supportedModes'] ?? array()),
+            (array) ($representation['x.com.samsung.da.supportedOptions'] ?? array())
+        );
+        $tokens = array_merge($supported, (array) ($representation['x.com.samsung.da.modes'] ?? array()));
+        $readOnly = array();
+        foreach ($tokens as $token) {
+            if (!is_string($token)) { continue; }
+            if (preg_match('/^(?:HOMECARE_|ENERGY_REPORT_|[0-9]+K_REF_|SUPPORT_|WATERFILTER_|DEFROST_BLOCK_|CVN_)/', $token)
+                || (strpos($token, 'RVACATION_') === 0
+                    && !in_array('RVACATION_ON', $supported, true))) {
+                $readOnly[] = $token;
+            }
+        }
+        return array_values(array_unique($readOnly));
     }
 
     /**
@@ -2096,6 +2138,10 @@ class LocalThingsMapper
      */
     private function humanName($href, $field)
     {
+        if (in_array($field, array('openState', 'x.com.samsung.da.openState'), true)) {
+            if ($href === '/door/cooler/0') { return __('Porte du réfrigérateur', __FILE__); }
+            if ($href === '/door/freezer/0') { return __('Porte du congélateur', __FILE__); }
+        }
         $known = array(
             '/power/0|value' => __('Alimentation', __FILE__),
             '/power/vs/0|x.com.samsung.da.power' => __('Alimentation', __FILE__),
