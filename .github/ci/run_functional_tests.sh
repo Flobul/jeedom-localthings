@@ -30,6 +30,7 @@ run_test() {
 
 run_discovery_test() {
   local status
+  local test_file="${1:-.github/ci/functional/discovery_error_test.php}"
   active_sandbox="$(mktemp -d "${TMPDIR:-/tmp}/localthings-functional.XXXXXX")" || return 1
   mkdir -p "$active_sandbox/core" "$active_sandbox/data" || {
     cleanup_active_sandbox
@@ -39,7 +40,7 @@ run_discovery_test() {
     cleanup_active_sandbox
     return 1
   }
-  LOCALTHINGS_TEST_ROOT="$active_sandbox" php .github/ci/functional/discovery_error_test.php
+  LOCALTHINGS_TEST_ROOT="$active_sandbox" php "$test_file"
   status=$?
   if ! cleanup_active_sandbox; then
     return 1
@@ -65,6 +66,7 @@ run_test "OwnerPSK import remains discoverable after handshake timeout" python3 
 run_test "OwnerPSK credentials are extracted from the nested iPhone CBOR store" php .github/ci/functional/owner_psk_database_test.php
 run_test "OwnerPSK iPhone import UI is wired end to end" python3 .github/ci/functional/owner_psk_import_ui_test.py
 run_test "DTLS endpoint is rediscovered after reconnect failure" php .github/ci/functional/endpoint_recovery_test.php
+run_test "OwnerPSK port recovery is a guarded read-only last resort" run_discovery_test .github/ci/functional/owner_psk_endpoint_recovery_test.php
 run_test "UUID-prefixed subdevices are materialized" php .github/ci/functional/subdevice_discovery_test.php
 run_test "UUID subdevice link directories fall back to individual resources" php .github/ci/functional/subdevice_link_fallback_test.php
 run_test "Writes preserve CoAP POST and real subdevice paths" php .github/ci/functional/subdevice_write_method_test.php

@@ -1,6 +1,10 @@
 # Changelog
 ## Non publié
 
+## Version 0.10.2 (04/12/2026)
+
+- Lorsqu’un équipement OwnerPSK ne répond plus sur son port DTLS mémorisé et que la découverte habituelle ne retrouve aucun nouveau port, un repli ciblé peut retrouver le service via son point d’entrée. Le nouveau port n’est retenu qu’après authentification avec la clé existante, contrôle d’identité et lecture des états ; les connexions par certificat et les commandes d’action conservent leur fonctionnement actuel.
+
 ## Version 0.10.1 (03/12/2026)
 
 - Après la fusion des traductions demandées par une préparation de release autorisée, l’automatisation attend la réussite de la CI du commit exact puis relance explicitement l’évaluation de publication. Les traductions incomplètes, un commit devenu obsolète ou une CI en échec continuent de bloquer la publication.

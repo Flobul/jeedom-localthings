@@ -611,13 +611,13 @@ class LocalThingsDeviceClient
                 throw $cancel;
             } catch (Throwable $discoveryError) {
                 $this->log('info', '[Reconnect] Redécouverte publique impossible : ' . $discoveryError->getMessage());
-                throw $initialError;
+                return $this->recoverOwnerPskEndpoint($host, $stalePort, $knownDevice, $initialError);
             }
         }
         $ports = self::recoveryPorts($advertised, $stalePort);
         if (!$ports) {
             $this->log('info', '[Reconnect] Aucun nouveau port DTLS annoncé pour ' . $host);
-            throw $initialError;
+            return $this->recoverOwnerPskEndpoint($host, $stalePort, $knownDevice, $initialError);
         }
         foreach ($ports as $port) {
             $this->log('info', '[Reconnect] Port DTLS redécouvert pour ' . $host . ' : '
@@ -637,6 +637,74 @@ class LocalThingsDeviceClient
             }
         }
         throw $initialError;
+    }
+
+    /** Dernier recours en lecture seule : un service PSK peut répondre sur un port non annoncé. */
+    private function recoverOwnerPskEndpoint($host, $stalePort, $knownDevice, Throwable $initialError)
+    {
+        // Ne change ni les certificats, ni les refus d'authentification, ni les
+        // erreurs métier. Une clé existante reste l'unique moyen de s'authentifier.
+        if (($knownDevice['auth_mode'] ?? '') !== 'owner_psk'
+            || !in_array(self::connectionFailureKind($initialError), array('dtls_handshake_timeout', 'udp_refused', 'dtls_refused'), true)
+            || $this->ownerPskCredential($host) === null) {
+            throw $initialError;
+        }
+        try {
+            LocalThingsOperationDeadline::checkpoint();
+            // Une seule sonde sans cookie sur le point d'entrée ; jamais de scan
+            // de plage, de credential jetable ou de négociation par certificat.
+            $ports = self::recoveryPorts(LocalThingsDtlsProbe::livePorts(
+                $this->scanDtlsDiagnostic($host, 5684)
+            ), $stalePort);
+            LocalThingsOperationDeadline::checkpoint();
+        } catch (LocalThingsDiscoveryCancelled $cancel) {
+            throw $cancel;
+        } catch (LocalThingsOperationDeadlineExceeded $deadline) {
+            throw $deadline;
+        } catch (Throwable $probeError) {
+            $this->log('info', '[Reconnect] Sonde DTLS OwnerPSK non concluante pour ' . $host);
+            throw $initialError;
+        }
+        if (count($ports) !== 1) {
+            throw $initialError;
+        }
+        $port = $ports[0];
+        $this->log('info', '[Reconnect] Candidat DTLS OwnerPSK détecté pour ' . $host
+            . ' via 5684 : ' . (int) $stalePort . ' -> ' . $port . ' ; vérification authentifiée');
+        try {
+            // La sonde ne prouve aucune autorisation. Le transport vérifie le di
+            // avec la clé conservée ; on réutilise ensuite les gardes de lecture.
+            $snapshot = $this->readSnapshot($host, $port, 12.0, true, $knownDevice, null, 30.0, true);
+            LocalThingsOperationDeadline::checkpoint();
+            $isSubdevice = trim((string) ($knownDevice['subdevice_uuid'] ?? '')) !== '';
+            if (!self::recoveryIdentityAccepted($snapshot['device'] ?? array(),
+                trim((string) ($knownDevice['ocf_di'] ?? '')), $isSubdevice)) {
+                throw new RuntimeException('Identité OCF du candidat non confirmée');
+            }
+            $business = array_filter($snapshot['resources'], function ($rep, $href) {
+                return self::isBusinessResource($href, $rep);
+            }, ARRAY_FILTER_USE_BOTH);
+            if (!$this->mapper->map($business)['entities']) {
+                throw new RuntimeException('Aucun état métier lisible sur le candidat');
+            }
+            LocalThingsOperationDeadline::checkpoint();
+            $this->log('info', '[Reconnect] Endpoint OwnerPSK validé pour ' . $host . ':' . $port);
+            return $snapshot;
+        } catch (Throwable $recoveryError) {
+            // readSnapshot peut avoir mis en cache une lecture refusée ensuite
+            // par la garde d'identité ou métier : ne pas conserver cette session.
+            $key = $this->sessionCacheKey($host, $port, false);
+            $session = $this->cachedSession($key);
+            $this->dropCachedSession($key);
+            if ($session !== null) { $session->close(); }
+            if ($recoveryError instanceof LocalThingsDiscoveryCancelled
+                || $recoveryError instanceof LocalThingsOperationDeadlineExceeded) {
+                throw $recoveryError;
+            }
+            $this->log('info', '[Reconnect] Candidat OwnerPSK non validé pour ' . $host . ':' . $port
+                . ' ; panne=' . self::connectionFailureKind($recoveryError));
+            throw $initialError;
+        }
     }
 
     /**
@@ -1940,6 +2008,8 @@ class LocalThingsDeviceClient
                 return is_array($decoded) ? $decoded : array();
             }
         } catch (LocalThingsDiscoveryCancelled $exception) {
+            throw $exception;
+        } catch (LocalThingsOperationDeadlineExceeded $exception) {
             throw $exception;
         } catch (Exception $exception) {
             // Identity endpoints vary by firmware and are optional.
