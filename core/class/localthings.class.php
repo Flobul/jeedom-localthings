@@ -29,7 +29,7 @@ require_once __DIR__ . '/LocalThingsLegacySecret.php';
  */
 class localthings extends eqLogic
 {
-    public static $_pluginVersion = '0.10.2';
+    public static $_pluginVersion = '0.10.3';
     public static $_widgetPossibility = array('custom' => true, 'custom::layout' => true);
     private static $daemonDeviceClient = null;
     private static $discoveryLease = null;
@@ -1511,7 +1511,7 @@ class localthings extends eqLogic
         );
     }
 
-    public static function daemonTick()
+    public static function daemonTick($shouldYield = null)
     {
         if (is_array(self::$discoveryLease)) {
             if ((int) (self::$discoveryLease['expires'] ?? 0) <= time()) {
@@ -1520,7 +1520,7 @@ class localthings extends eqLogic
                 return;
             }
         }
-        self::pollDirect();
+        self::pollDirect($shouldYield);
     }
 
     /**
@@ -1544,11 +1544,14 @@ class localthings extends eqLogic
             || strpos($message, 'ownerpsk_read_timeout') !== false;
     }
 
-    public static function pollDirect()
+    public static function pollDirect($shouldYield = null)
     {
         self::reloadLogConfiguration();
         $now = time();
         foreach (self::byType(__CLASS__, true) as $eqLogic) {
+            // Céder uniquement entre deux appareils, jamais au milieu d'une
+            // transaction DTLS. Les appareils non lus restent dus au prochain tick.
+            if (is_callable($shouldYield) && call_user_func($shouldYield)) { return; }
             $online = self::equipmentIsOnline($eqLogic);
             $interval = self::pollIntervalSecondsForState($online);
             $failureCount = (int) $eqLogic->getConfiguration('offline_retry_failures', 0);
@@ -1569,6 +1572,12 @@ class localthings extends eqLogic
                     $eqLogic->save(true);
                 }
             } catch (Throwable $exception) {
+                if (self::isLocalOperationFailure($exception)) {
+                    $eqLogic->setConfiguration('last_error', $exception->getMessage());
+                    $eqLogic->save(true);
+                    log::add(__CLASS__, 'info', $eqLogic->getHumanName() . ' : ' . $exception->getMessage());
+                    continue;
+                }
                 $preserveOnline = self::preserveOnlineOnTransientFailure(
                     $online,
                     $failureCount,
@@ -1849,13 +1858,21 @@ class localthings extends eqLogic
                 'reason' => 'manual',
             ), 45000);
         } catch (Throwable $exception) {
-            $this->recordCommunicationFailure($exception->getMessage());
+            $this->recordCommunicationFailure($exception);
             throw $exception;
         }
     }
 
     public function recordCommunicationFailure($message)
     {
+        // Une réponse IPC perdue ou expirée ne prouve rien sur l'appareil :
+        // l'écriture peut même avoir été appliquée avant la perte de réponse.
+        if ($message instanceof Throwable && self::isLocalOperationFailure($message)) {
+            $this->setConfiguration('last_error', $message->getMessage());
+            $this->save(true);
+            return;
+        }
+        if ($message instanceof Throwable) { $message = $message->getMessage(); }
         $this->checkAndUpdateCmd('connected', 0);
         $this->setConfiguration('last_error', (string) $message);
         $this->setConfiguration('last_refresh', time());
@@ -1866,6 +1883,16 @@ class localthings extends eqLogic
             )
         );
         $this->save(true);
+    }
+
+    /** Incidents du plugin/démon, distincts d'un échec de communication appareil. */
+    private static function isLocalOperationFailure(Throwable $exception)
+    {
+        return $exception instanceof LocalThingsDaemonUnavailableException
+            || $exception instanceof LocalThingsOperationDeadlineExceeded
+            || $exception instanceof LocalThingsDiscoveryCancelled
+            || ($exception instanceof LocalThingsDaemonRemoteException
+                && in_array($exception->phase(), array('ipc', 'discovery', 'validation'), true));
     }
 
     public function refreshDirect()
@@ -2669,7 +2696,7 @@ class localthingsCmd extends cmd
             $this->restoreCurrentActionValue();
             if (!($exception instanceof LocalThingsDaemonRemoteException)
                 || $exception->remoteCode() !== 'COMMAND_REJECTED') {
-                $eqLogic->recordCommunicationFailure($exception->getMessage());
+                $eqLogic->recordCommunicationFailure($exception);
             } else {
                 $eqLogic->setConfiguration('last_error', $exception->getMessage());
                 $eqLogic->save(true);
@@ -2754,7 +2781,7 @@ class localthingsCmd extends cmd
         } catch (Exception $exception) {
             $this->restoreCurrentActionValue();
             if (!($exception instanceof LocalThingsCommandRejectedException)) {
-                $eqLogic->recordCommunicationFailure($exception->getMessage());
+                $eqLogic->recordCommunicationFailure($exception);
             } else {
                 $eqLogic->setConfiguration('last_error', $exception->getMessage());
                 $eqLogic->save(true);

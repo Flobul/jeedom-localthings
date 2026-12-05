@@ -61,6 +61,8 @@ final class OfflineBackoffConnectedCommand
 
 final class OfflineBackoffEquipment
 {
+    public $refreshException = null;
+    public $onRefresh = null;
     public $configuration = array(
         'last_refresh' => 0,
         'offline_retry_failures' => 0,
@@ -94,6 +96,8 @@ final class OfflineBackoffEquipment
 
     public function refreshDirect()
     {
+        if ($this->onRefresh !== null) { call_user_func($this->onRefresh); }
+        if ($this->refreshException !== null) { throw $this->refreshException; }
         if ($this->failRefresh) {
             throw new RuntimeException('Session OwnerPSK impossible ou interrompue [ownerpsk_connect_timeout]');
         }
@@ -204,6 +208,26 @@ try {
     if (log::$entries[count(log::$entries) - 1]['level'] !== 'info') {
         throw new RuntimeException('Recovery must reset the warning threshold');
     }
+    $equipment = new OfflineBackoffEquipment();
+    eqLogic::$testEquipment = array($equipment);
+    $equipment->configuration['offline_retry_failures'] = 2;
+    $equipment->refreshException = new LocalThingsOperationDeadlineExceeded('Synthetic poll deadline');
+    localthings::pollDirect();
+    if ($equipment->connectedValue() !== 1 || $equipment->configuration['offline_retry_failures'] !== 2
+        || $equipment->configuration['last_refresh'] !== 0) {
+        throw new RuntimeException('An IPC poll deadline must not mark offline or alter appliance retry scheduling');
+    }
+    $first = new OfflineBackoffEquipment();
+    $second = new OfflineBackoffEquipment();
+    $first->setFailRefresh(false);
+    $second->setFailRefresh(false);
+    $polls = 0;
+    $first->onRefresh = $second->onRefresh = function () use (&$polls) { $polls++; };
+    eqLogic::$testEquipment = array($first, $second);
+    localthings::daemonTick(function () use (&$polls) { return $polls > 0; });
+    if ($polls !== 1) { throw new RuntimeException('Scheduled polling must yield between appliances when IPC work arrives'); }
+    localthings::pollDirect();
+    if ($polls !== 3) { throw new RuntimeException('Explicit polling without a yield predicate must still visit all due appliances'); }
     echo "LocalThings offline retry transient OwnerPSK transition and polling log threshold: OK\n";
 } finally {
     $iterator = new RecursiveIteratorIterator(

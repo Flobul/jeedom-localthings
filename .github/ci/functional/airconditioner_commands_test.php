@@ -4,6 +4,13 @@ if (!function_exists('__')) {
     function __($message, $file = null) { return $message; }
 }
 class eqLogic {}
+class jeedom {
+    public static $testRuntime;
+    public static function getTmpFolder($plugin) {
+        if (!self::$testRuntime) { throw new RuntimeException('An explicit test runtime is required'); }
+        return self::$testRuntime;
+    }
+}
 class cmd {
     private $testSubtype = '';
     private $testId = 0;
@@ -48,7 +55,51 @@ try {
         }
     }
     file_put_contents($corePhpPath . '/core.inc.php', "<?php\n");
+    jeedom::$testRuntime = $sandbox . '/runtime';
     require_once $pluginClassPath . '/localthings.class.php';
+
+    $ipcEquipment = new class extends localthings {
+        public $connected = 1;
+        public $configuration = array('last_refresh' => 123, 'offline_retry_failures' => 2);
+        public function getConfiguration($key, $default = '') { return $this->configuration[$key] ?? $default; }
+        public function setConfiguration($key, $value) { $this->configuration[$key] = $value; }
+        public function checkAndUpdateCmd($logicalId, $value) {
+            if ($logicalId === 'connected') { $this->connected = $value; }
+        }
+        public function save($direct = false) {}
+        public function getId() { return 73; }
+    };
+    $ipcEquipment->recordCommunicationFailure(new LocalThingsDaemonTimeoutException());
+    assertAcCommand($ipcEquipment->connected === 1,
+        'An IPC timeout must not mark a working appliance offline');
+    assertAcCommand($ipcEquipment->configuration['offline_retry_failures'] === 2
+        && $ipcEquipment->configuration['last_refresh'] === 123,
+        'IPC incidents must not alter appliance retry counters or polling schedule');
+    foreach (array(
+        new LocalThingsDaemonUnavailableException('Synthetic lost IPC response'),
+        new LocalThingsDaemonRemoteException('Synthetic queue expiry', 'DEADLINE_EXCEEDED', true, 'ipc'),
+        new LocalThingsDaemonRemoteException('Synthetic discovery lease', 'DISCOVERY_BUSY', true, 'discovery'),
+        new LocalThingsDaemonRemoteException('Synthetic invalid command', 'COMMAND_NOT_FOUND', false, 'validation'),
+        new LocalThingsOperationDeadlineExceeded('Synthetic active deadline'),
+        new LocalThingsDiscoveryCancelled('Synthetic cancellation'),
+    ) as $incident) {
+        $ipcEquipment->recordCommunicationFailure($incident);
+        assertAcCommand($ipcEquipment->connected === 1
+            && $ipcEquipment->configuration['offline_retry_failures'] === 2
+            && $ipcEquipment->configuration['last_refresh'] === 123,
+            'Local control-flow incidents must preserve device availability and retry scheduling');
+        assertAcCommand($ipcEquipment->configuration['last_error'] === $incident->getMessage(),
+            'The IPC incident must remain visible, not be converted into success');
+    }
+    try { $ipcEquipment->refresh(); } catch (LocalThingsDaemonUnavailableException $expected) {}
+    assertAcCommand($ipcEquipment->connected === 1, 'Real refresh IPC failure must preserve its exception type');
+    $ipcCommand = new localthingsCmd();
+    $ipcCommand->routingEquipment = $ipcEquipment;
+    try { $ipcCommand->execute(); } catch (LocalThingsDaemonUnavailableException $expected) {}
+    assertAcCommand($ipcEquipment->connected === 1, 'Real action IPC failure must preserve its exception type');
+    $ipcEquipment->recordCommunicationFailure(new RuntimeException('Synthetic genuine DTLS connection failure'));
+    assertAcCommand($ipcEquipment->connected === 0 && $ipcEquipment->configuration['offline_retry_failures'] === 3,
+        'Genuine appliance communication failures must still mark offline and arm retry backoff');
 
     // Replay an already-installed action whose old generated recipe lacks UUID.
     $captureClient = new class extends LocalThingsDeviceClient {

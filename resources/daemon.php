@@ -15,9 +15,9 @@ $daemon = new LocalThingsDaemon(
         localthings::enterDaemonMode();
         return localthings::daemonHandle($operation, $payload);
     },
-    function () {
+    function ($shouldYield = null) {
         localthings::enterDaemonMode();
-        localthings::daemonTick();
+        localthings::daemonTick($shouldYield);
     },
     function () {
         localthings::leaveDaemonMode();

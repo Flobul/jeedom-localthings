@@ -1,6 +1,11 @@
 # Changelog
 ## Non publié
 
+## Version 0.10.3 (05/12/2026)
+
+- Un délai d’attente du démon est désormais distingué d’une réponse IPC interrompue. Ces incidents ne font plus passer à tort un appareil hors ligne et ne modifient plus sa cadence de reconnexion ; le résultat d’une commande sans réponse reste non confirmé, sans rejeu automatique.
+- Les commandes déjà en attente passent avant le polling planifié, qui cède la main entre deux appareils. Les limites d’attente restent bornées et les requêtes expirées avant traitement ne sont pas exécutées.
+
 ## Version 0.10.2 (04/12/2026)
 
 - Lorsqu’un équipement OwnerPSK ne répond plus sur son port DTLS mémorisé et que la découverte habituelle ne retrouve aucun nouveau port, un repli ciblé peut retrouver le service via son point d’entrée. Le nouveau port n’est retenu qu’après authentification avec la clé existante, contrôle d’identité et lecture des états ; les connexions par certificat et les commandes d’action conservent leur fonctionnement actuel.

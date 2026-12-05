@@ -40,10 +40,12 @@ class LocalThingsDaemon
                     $this->serveConnection($connection);
                 }
                 $now = microtime(true);
-                if ($this->tick !== null && $now - $lastTick >= 1.0) {
+                // Ne pas intercaler un polling de tous les appareils entre des
+                // commandes déjà en attente dans la socket du propriétaire unique.
+                if ($this->running && $this->tick !== null && $now - $lastTick >= 1.0 && !$this->hasPendingConnection()) {
                     $lastTick = $now;
                     try {
-                        call_user_func($this->tick);
+                        call_user_func($this->tick, function () { return !$this->running || $this->hasPendingConnection(); });
                     } catch (Throwable $error) {
                         $this->log('error', '[Daemon] Poll : ' . $error->getMessage()
                             . ' [' . basename($error->getFile()) . ':' . $error->getLine() . ']');
@@ -67,6 +69,15 @@ class LocalThingsDaemon
             $this->cleanupRuntime();
             $this->log('info', '[Daemon] Arrêt terminé');
         }
+    }
+
+    private function hasPendingConnection()
+    {
+        if (!is_resource($this->server)) { return false; }
+        $read = array($this->server);
+        $write = null;
+        $except = null;
+        return @stream_select($read, $write, $except, 0, 0) > 0;
     }
 
     private function prepareRuntime()

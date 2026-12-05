@@ -58,6 +58,9 @@ run_test "CoAP response correlation, retries and block transfer" php .github/ci/
 run_test "UDP relay and DTLS peer pinning" php .github/ci/functional/udp_relay_test.php
 run_test "Discovery lifecycle and error recovery" run_discovery_test
 run_test "LocalThings daemon IPC lifecycle" php .github/ci/functional/daemon_ipc_test.php
+run_test "IPC timeouts remain distinct from EOF with an absolute read budget" php .github/ci/functional/daemon_client_timeout_test.php
+run_test "Queued IPC commands precede scheduled polling without replay" php .github/ci/functional/daemon_queue_test.php
+run_test "Daemon entrypoint propagates the live queue predicate" python3 .github/ci/functional/daemon_entrypoint_test.py
 run_test "IPC responses survive partial writes without replaying commands" php .github/ci/functional/daemon_response_test.php
 run_test "OwnerPSK accepts 16-byte and 32-byte keys" python3 .github/ci/functional/owner_psk_credential_test.py
 run_test "OwnerPSK transport uses a fresh source port per association" php .github/ci/functional/owner_psk_transport_test.php

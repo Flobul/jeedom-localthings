@@ -1,6 +1,20 @@
 <?php
 
-class LocalThingsDaemonUnavailableException extends RuntimeException {}
+class LocalThingsDaemonUnavailableException extends RuntimeException
+{
+    public function remoteCode() { return 'IPC_UNAVAILABLE'; }
+    public function retryable() { return false; }
+    public function phase() { return 'ipc'; }
+}
+
+class LocalThingsDaemonTimeoutException extends LocalThingsDaemonUnavailableException
+{
+    public function __construct()
+    {
+        parent::__construct('Délai IPC LocalThings dépassé ; résultat de l’opération non confirmé, ne pas la rejouer automatiquement');
+    }
+    public function remoteCode() { return 'IPC_TIMEOUT'; }
+}
 
 class LocalThingsDaemonRemoteException extends RuntimeException
 {
@@ -105,6 +119,7 @@ class LocalThingsDaemonClient
         // Laisse au démon une courte marge pour sérialiser son erreur
         // DEADLINE_EXCEEDED après l'interruption coopérative du traitement.
         $timeout = max(0.1, ($deadlineMs / 1000) + 0.25);
+        $replyDeadline = ($nowMs / 1000) + $timeout;
         $errno = 0;
         $error = '';
         $socket = @stream_socket_client(
@@ -119,14 +134,14 @@ class LocalThingsDaemonClient
                 'Démon LocalThings indisponible' . ($error !== '' ? ' : ' . $error : '')
             );
         }
-        $seconds = (int) floor($timeout);
-        $microseconds = (int) round(($timeout - $seconds) * 1000000);
-        stream_set_timeout($socket, $seconds, $microseconds);
         try {
             $data = $frame . "\n";
             $offset = 0;
             while ($offset < strlen($data)) {
+                self::setSocketDeadline($socket, $replyDeadline);
                 $written = @fwrite($socket, substr($data, $offset));
+                $metadata = stream_get_meta_data($socket);
+                if (!empty($metadata['timed_out'])) { throw new LocalThingsDaemonTimeoutException(); }
                 if (!is_int($written) || $written <= 0) {
                     throw new LocalThingsDaemonUnavailableException('Écriture IPC LocalThings interrompue');
                 }
@@ -136,17 +151,20 @@ class LocalThingsDaemonClient
 
             $response = '';
             while (strpos($response, "\n") === false) {
+                self::setSocketDeadline($socket, $replyDeadline);
                 $chunk = @fread($socket, 8192);
+                // Un timeout peut aussi produire false ou EOF : il doit être
+                // classé avant de conclure à une fermeture de la connexion.
+                $metadata = stream_get_meta_data($socket);
+                if (!empty($metadata['timed_out']) || microtime(true) >= $replyDeadline) {
+                    throw new LocalThingsDaemonTimeoutException();
+                }
                 if ($chunk === false || ($chunk === '' && feof($socket))) {
                     throw new LocalThingsDaemonUnavailableException('Réponse IPC LocalThings interrompue');
                 }
                 $response .= $chunk;
                 if (strlen($response) > self::MAX_FRAME_BYTES) {
                     throw new LocalThingsDaemonUnavailableException('Réponse IPC LocalThings trop volumineuse');
-                }
-                $metadata = stream_get_meta_data($socket);
-                if (!empty($metadata['timed_out'])) {
-                    throw new LocalThingsDaemonUnavailableException('Délai IPC LocalThings dépassé');
                 }
             }
             $decoded = json_decode(strtok($response, "\n"), true);
@@ -166,5 +184,15 @@ class LocalThingsDaemonClient
         } finally {
             fclose($socket);
         }
+    }
+
+    /** Le budget total inclut connexion, écriture et tous les fragments lus. */
+    private static function setSocketDeadline($socket, $expiresAt)
+    {
+        $remaining = $expiresAt - microtime(true);
+        if ($remaining <= 0.0) { throw new LocalThingsDaemonTimeoutException(); }
+        $seconds = (int) floor($remaining);
+        $microseconds = max(1, (int) floor(($remaining - $seconds) * 1000000));
+        stream_set_timeout($socket, $seconds, $microseconds);
     }
 }
