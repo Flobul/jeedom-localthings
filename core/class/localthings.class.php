@@ -29,7 +29,7 @@ require_once __DIR__ . '/LocalThingsLegacySecret.php';
  */
 class localthings extends eqLogic
 {
-    public static $_pluginVersion = '0.10.3';
+    public static $_pluginVersion = '0.10.4';
     public static $_widgetPossibility = array('custom' => true, 'custom::layout' => true);
     private static $daemonDeviceClient = null;
     private static $discoveryLease = null;

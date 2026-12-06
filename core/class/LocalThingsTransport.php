@@ -9,6 +9,7 @@ class LocalThingsCertificateStore
     private const DEFAULT_BUNDLE_URL = 'https://raw.githubusercontent.com/brayStorm/samsung-appliance-token/72c2a947363c6b50dee3e071a7b87a5784b7dc0c/cert.pem';
     private const DEFAULT_BUNDLE_SHA256 = 'eaf6f4cd10e79d8dae437ad9db31a839e5ecacd84f5fb3d220f73954d06aa67d';
     private const MAX_BUNDLE_SIZE = 524288;
+    private const CERTIFICATE_ACCESS_TTL = 600;
 
     /**
      * Profils de certificat client essayés par le diagnostic comparatif.
@@ -52,6 +53,56 @@ class LocalThingsCertificateStore
         $this->ensureDirectory($this->root);
         $this->ensureDirectory($this->certificateDirectory);
         $this->ensureDirectory($this->deviceDirectory);
+    }
+
+    /** Record a successful protected read with the normal certificate profile. */
+    public function rememberCertificateAccess($host, $port)
+    {
+        $path = $this->certificateAccessPath($host, $port);
+        if ($path === '' || !is_file($this->caCertificatePath)) { return false; }
+        $fingerprint = hash_file('sha256', $this->caCertificatePath);
+        if (!is_string($fingerprint)) { return false; }
+        $payload = json_encode(array('version' => 1, 'host' => $host, 'port' => (int) $port,
+            'verified_at' => time(), 'ca_sha256' => $fingerprint));
+        if (!is_string($payload)) { return false; }
+        $temporary = tempnam($this->certificateDirectory, '.access-');
+        if ($temporary === false) { return false; }
+        try {
+            return chmod($temporary, 0600)
+                && file_put_contents($temporary, $payload) === strlen($payload)
+                && rename($temporary, $path);
+        } finally {
+            if (is_file($temporary)) { unlink($temporary); }
+        }
+    }
+
+    /** A recent certificate success permits skipping the disruptive PSK preflight. */
+    public function hasRecentCertificateAccess($host, $port)
+    {
+        $path = $this->certificateAccessPath($host, $port);
+        if ($path === '' || !is_file($path) || !is_file($this->caCertificatePath)) { return false; }
+        $proof = json_decode((string) file_get_contents($path), true);
+        if (!is_array($proof) || ($proof['version'] ?? null) !== 1
+            || ($proof['host'] ?? null) !== $host || ($proof['port'] ?? null) !== (int) $port
+            || !is_int($proof['verified_at'] ?? null)
+            || $proof['verified_at'] > time() || time() - $proof['verified_at'] >= self::CERTIFICATE_ACCESS_TTL
+            || !is_string($proof['ca_sha256'] ?? null)) { return false; }
+        $fingerprint = hash_file('sha256', $this->caCertificatePath);
+        return is_string($fingerprint) && hash_equals($fingerprint, $proof['ca_sha256']);
+    }
+
+    /** Invalidate previous evidence before a fresh comparison. */
+    public function clearCertificateAccess($host, $port)
+    {
+        $path = $this->certificateAccessPath($host, $port);
+        if ($path !== '' && is_file($path)) { unlink($path); }
+    }
+
+    private function certificateAccessPath($host, $port)
+    {
+        if (!is_string($host) || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false
+            || (int) $port < 1 || (int) $port > 65535) { return ''; }
+        return $this->certificateDirectory . '/access-' . hash('sha256', $host . ':' . (int) $port) . '.json';
     }
 
     /**

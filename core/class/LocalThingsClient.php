@@ -117,29 +117,77 @@ class LocalThingsDeviceClient
     {
         $started = microtime(true);
         LocalThingsDiscovery::checkpoint();
-        // Preuve du carrier PSK avant tout handshake certificat complet : un appareil
-        // PSK-only ignore le ClientHello certificat et peut wedger (upstream #504/#852).
-        // Une identité/clé jetables obtiennent l'alerte ECDHE-PSK sans secret réel.
-        if ($this->ownerPskCredential($host) === null) {
+        // Le carrier PSK est un indice, pas un verrou : supporter PSK ne signifie
+        // pas être exclusivement PSK. Sans preuve récente et sans clé, on tente
+        // quand même le certificat par défaut. La sonde PSK reste un diagnostic,
+        // pas un obstacle.
+        $certificateVerified = $this->certificateStore->hasRecentCertificateAccess($host, $port);
+        if ($this->ownerPskCredential($host) === null && !$certificateVerified) {
             $carrier = LocalThingsOwnerPskTransport::probeCarrier($host, $port, 2.0);
             if (($carrier['carrier'] ?? 'unknown') === 'psk') {
+                // Un carrier PSK prouvé ne prouve pas que l'appareil est PSK-only :
+                // il peut aussi accepter un certificat client. On le loggue comme
+                // indice, mais on tente quand même le certificat par défaut.
                 $this->log('info', '[DTLS] Carrier PSK prouvé hôte=' . $host . ' port=' . $port
-                    . ' résultat=' . ($carrier['outcome'] ?? '?') . ' ; aucun handshake certificat tenté');
-                throw new RuntimeException(__('Cet appareil utilise un transport PSK : importez une clé OwnerPSK depuis la sauvegarde iPhone/iPad pour le piloter.', __FILE__));
+                    . ' résultat=' . ($carrier['outcome'] ?? '?')
+                    . ' ; tentative certificat malgré tout');
             }
         }
-        try {
-            $snapshot = $this->readSnapshot($host, $port, $exhaustive ? 5.0 : $handshakeTimeout, true);
-        } catch (LocalThingsClientCertificateRejected $error) {
-            // Le repli ne représente jamais le certificat qui vient d'être refusé.
-            $snapshot = $this->probeReadOnlyFallback($host, $port,
-                function ($level, $message) { $this->log($level, $message); });
+        if ($certificateVerified) {
+            $this->log('info', '[Discovery] Accès certificat récemment vérifié ; sonde PSK ignorée pour ' . $host . ':' . $port);
+        }
+        $snapshot = null;
+        $attempts = 2;
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            try {
+                $snapshot = $this->readSnapshot($host, $port, $exhaustive ? 5.0 : $handshakeTimeout, true);
+                break;
+            } catch (LocalThingsClientCertificateRejected $error) {
+                $this->certificateStore->clearCertificateAccess($host, $port);
+                // Le certificat est refusé : c'est définitif, on bascule sur la
+                // lecture sans certificat au lieu de retenter le même échec.
+                $snapshot = $this->probeReadOnlyFallback($host, $port,
+                    function ($level, $message) { $this->log($level, $message); });
+                break;
+            } catch (Throwable $error) {
+                if ($attempt < $attempts && $this->isTransientDtlsFailure($error)) {
+                    $this->log('info', '[DTLS] Échec transitoire sur ' . $host . ':' . $port
+                        . ' (tentative ' . ($attempt + 1) . '/' . $attempts . ') ; nouvelle tentative');
+                    usleep(1000000);
+                    continue;
+                }
+                if ($certificateVerified) {
+                    $this->certificateStore->clearCertificateAccess($host, $port);
+                }
+                throw $error;
+            }
         }
         $this->log('info', sprintf(
             __('[Discovery] Appareil trouvé sur %1$s:%2$d en %3$d ms', __FILE__),
             $host, $port, $this->durationMs($started)
         ));
         return $snapshot;
+    }
+
+    /**
+     * Distingue un échec de transport transitoire d'un refus définitif.
+     *
+     * @param Throwable $error Erreur de la tentative.
+     * @return bool True si une nouvelle tentative peut conclure autrement.
+     */
+    private function isTransientDtlsFailure(Throwable $error)
+    {
+        $message = strtolower($error->getMessage());
+        // Ne retenter que les échecs de handshake DTLS. Les erreurs CoAP
+        // ("Pas de réponse, retransmission") sont gérées en interne et ne
+        // doivent pas rallonger la découverte par une nouvelle tentative.
+        foreach (array('errno=111', 'ssl_connect', 'write client hello',
+            'handshake', 'délai de négociation dtls', 'negociation dtls') as $needle) {
+            if (strpos($message, $needle) !== false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -237,7 +285,7 @@ class LocalThingsDeviceClient
                     'credential_installed' => $installed, 'association_available' => false,
                     'message' => $installed
                         ? 'Transport PSK détecté ; une clé OwnerPSK est déjà enregistrée pour cet hôte. Aucun propriétaire modifié.'
-                        : 'Transport PSK détecté : importez une clé OwnerPSK depuis la sauvegarde iPhone/iPad pour piloter cet appareil. Aucun handshake certificat tenté, aucun propriétaire modifié.');
+                        : __('Transport PSK détecté : une clé OwnerPSK permet cet accès, mais le certificat peut aussi fonctionner. Utilisez « Comparer les certificats » pour le vérifier. Aucun propriétaire modifié.', __FILE__));
             }
             $transport = new LocalThingsDtlsClient($this->openssl, $host, $port, self::sourcePort($host),
                 '', '', '', $this->rootCaPath, null, true);

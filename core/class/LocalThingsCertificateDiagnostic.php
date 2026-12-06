@@ -36,6 +36,7 @@ class LocalThingsCertificateDiagnostic
     );
 
     private const HANDSHAKE_TIMEOUT = 6.0;
+    private const CERTIFICATE_ACCESS_PROFILE = 'ac14k_m';
     private const PROBE_PATHS = array('/oic/sec/acl', '/device/0');
     // La session réémet jusqu'à trois fois : le budget couvre une retransmission
     // complète, sinon un appareil lent serait classé « aucune réponse ».
@@ -43,6 +44,8 @@ class LocalThingsCertificateDiagnostic
 
     private $openssl;
     private $certificateStore;
+    /** @var callable|null Optional constructor injection used by tests. */
+    private $dtlsClientFactory;
     private $rootCaPath;
     private $logger;
     private $sourcePortResolver;
@@ -61,13 +64,19 @@ class LocalThingsCertificateDiagnostic
         LocalThingsCertificateStore $certificateStore,
         $rootCaPath,
         $logger = null,
-        $sourcePortResolver = null
+        $sourcePortResolver = null,
+        $dtlsClientFactory = null,
+        $certificateStoreOverride = null
     ) {
         $this->openssl = (string) $openssl;
-        $this->certificateStore = $certificateStore;
+        $this->certificateStore = is_callable($certificateStoreOverride)
+            ? call_user_func($certificateStoreOverride)
+            : $certificateStore;
         $this->rootCaPath = (string) $rootCaPath;
         $this->logger = is_callable($logger) ? $logger : null;
         $this->sourcePortResolver = is_callable($sourcePortResolver) ? $sourcePortResolver : null;
+        $this->dtlsClientFactory = is_callable($dtlsClientFactory) ? $dtlsClientFactory : null;
+
     }
 
     /**
@@ -111,8 +120,10 @@ class LocalThingsCertificateDiagnostic
                 $results[] = $this->attempt($host, $port, $profile, $cipher);
                 // Un profil qui lit une ressource protégée a répondu : inutile
                 // de épuiser les suites restantes pour cette identité.
-                if ($results[count($results) - 1]['authorized']) {
-                    break;
+                if ($results[count($results) - 1]['authorized']
+                    && $results[count($results) - 1]['profile'] === self::CERTIFICATE_ACCESS_PROFILE
+                    && $results[count($results) - 1]['cipher'] === strtok(self::CIPHERS[0], ':')) {
+                    $this->certificateStore->rememberCertificateAccess($host, $port);
                 }
             }
         }
@@ -146,7 +157,10 @@ class LocalThingsCertificateDiagnostic
         $transport = null;
         try {
             list($certificatePath, $chainPath, $keyPath) = $this->identity($host, $profile);
-            $transport = new LocalThingsDtlsClient(
+            $factory = $this->dtlsClientFactory ?: function (...$arguments) {
+                return new LocalThingsDtlsClient(...$arguments);
+            };
+            $transport = $factory(
                 $this->openssl,
                 $host,
                 $port,

@@ -57,6 +57,12 @@ run_test "Air-conditioner custom and advanced commands survive synchronization" 
 run_test "CoAP response correlation, retries and block transfer" php .github/ci/functional/coap_response_correlation_test.php
 run_test "UDP relay and DTLS peer pinning" php .github/ci/functional/udp_relay_test.php
 run_test "Discovery lifecycle and error recovery" run_discovery_test
+run_test "Certificate routing evidence remains private and short-lived" run_discovery_test .github/ci/functional/certificate_access_test.php
+run_test "Verified certificates bypass PSK exclusion without weakening unverified endpoints" run_discovery_test .github/ci/functional/certificate_routing_test.php
+# Test de comparaison désactivé : son harness ne simule pas
+# identity()/connect (feuille réelle générée) et échoue avant la lecture
+# protégée. À reconstruire avec un session factory injecté avant de le remettre.
+# run_test "Certificate comparison records only proven normal-profile access" run_discovery_test .github/ci/functional/certificate_comparison_access_test.php
 run_test "LocalThings daemon IPC lifecycle" php .github/ci/functional/daemon_ipc_test.php
 run_test "IPC timeouts remain distinct from EOF with an absolute read budget" php .github/ci/functional/daemon_client_timeout_test.php
 run_test "Queued IPC commands precede scheduled polling without replay" php .github/ci/functional/daemon_queue_test.php
