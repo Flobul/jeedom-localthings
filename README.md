@@ -58,6 +58,18 @@ L'état et les paramètres de découverte sont conservés dans le cache Jeedom,
 sans fichiers `discovery-status.json` ou `discovery-job-*.json` gérés dans `/tmp`.
 Un verrou vide dans le répertoire privé `data/` empêche les démarrages simultanés.
 
+## Après un changement d’adresse IP
+
+Un redémarrage ne lance pas de recherche complète. Si un rafraîchissement échoue,
+LocalThings recherche l’identité OCF déjà enregistrée sur le réseau local. La nouvelle
+adresse doit appartenir aux réseaux configurés. Elle n’est enregistrée qu’après
+confirmation de l’identité et lecture des états. Les zones d’une PAC sont relues
+séparément sur la même connexion.
+
+Si le réseau bloque le multicast ou si l’appareil ne publie pas son identité,
+le suivi automatique peut échouer. Lancez **Découvrir** ou **Ajouter par IP** sans
+supprimer l’équipement. Une réservation DHCP reste utile, notamment entre VLAN.
+
 ## Si un appareil n'est pas découvert
 
 Renseignez son adresse dans **Adresse IPv4 de l’appareil**, puis cliquez sur
@@ -218,8 +230,10 @@ Python 3 et le paquet système `python3-cryptography` sont nécessaires.
 Les secrets circulent vers le transport par un tube privé, jamais par les arguments
 ou l’environnement. Le fichier de clé est privé (0600, répertoire 0700) et protégé
 contre l’exécution HTTP. Les sauvegardes du répertoire `data` contiennent ces secrets.
-La clé est associée à l’IP et à l’UUID de l’appareil ; après un changement d’IP,
-la vérifier à nouveau sur la nouvelle adresse. Le transport confirme l’UUID avant
+La clé est associée à l’IP et à l’UUID du module. Lors du suivi DHCP, le plugin
+vérifie automatiquement cette association sur la nouvelle adresse. Il ne remplace
+jamais la clé d’un autre appareil. Si l’association ne peut pas être confirmée,
+vérifiez l’adresse et la configuration OwnerPSK. Le transport confirme l’UUID avant
 chaque session de lecture ou de pilotage. L’authentification PSK prouve la possession
 du secret partagé ; elle ne repose pas sur un certificat serveur.
 

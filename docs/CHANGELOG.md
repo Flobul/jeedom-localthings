@@ -1,6 +1,12 @@
 # Changelog
 ## Non publié
 
+## Version 0.11.0 (06/12/2026)
+
+- Les widgets LocalThings s’affichent dans les Designs Jeedom, sur ordinateur comme sur mobile.
+- Climatiseurs : la vitesse de ventilation dispose de son propre sélecteur sur les modèles compatibles, y compris les cartes ARTIK. Les modes de fonctionnement identiques ne sont plus proposés en double. Les anciennes commandes restent disponibles pour les scénarios.
+- Après un changement de bail DHCP, LocalThings vérifie l’identité et les états de l’appareil avant de mettre à jour son adresse. Sur les PAC compatibles, il réutilise l’association OwnerPSK existante et vérifie les zones annoncées, sans nouvelle sauvegarde du téléphone.
+
 ## Version 0.10.4 (06/12/2026)
 
 - Un appareil acceptant le PSK n’est plus considéré comme incompatible avec les certificats. Quand aucune clé OwnerPSK n’est installée, le plugin tente désormais le certificat par défaut ; le carrier PSK ne sert plus que d’indice. Il retente automatiquement les échecs DTLS transitoires (`errno=111`, timeout) jusqu’à trois fois, pour ne pas faire recommencer l’ajout à la main. Le chemin PSK reste réservé aux appareils pour lesquels le certificat est refusé de façon définitive ou une clé est installée ; la lecture des états avant création est conservée.

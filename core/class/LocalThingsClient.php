@@ -45,7 +45,7 @@ class LocalThingsDeviceClient
      * Sessions DTLS détenues exclusivement par cette instance de client.
      * Le démon conserve une seule instance pendant toute sa durée de vie.
      *
-     * @var array<string,array{session:LocalThingsSession,last_used:float}>
+     * @var array<string,array{session:LocalThingsSession,last_used:float,di:string}>
      */
     private $sessionCache = array();
 
@@ -600,6 +600,8 @@ class LocalThingsDeviceClient
             $usedCachedSession = $this->cachedSession($key) !== null;
             try {
                 return $this->readSnapshot($host, (int) $port, 12.0, false, $knownDevice);
+            } catch (LocalThingsDiscoveryCancelled | LocalThingsOperationDeadlineExceeded $stop) {
+                throw $stop;
             } catch (Throwable $error) {
                 if (!$usedCachedSession) {
                     return $this->recoverRefreshEndpoint($host, (int) $port, $knownDevice, $error);
@@ -608,6 +610,8 @@ class LocalThingsDeviceClient
                     . ' session maintenue invalide ; nouvelle négociation unique');
                 try {
                     return $this->readSnapshot($host, (int) $port, 12.0, false, $knownDevice);
+                } catch (LocalThingsDiscoveryCancelled | LocalThingsOperationDeadlineExceeded $stop) {
+                    throw $stop;
                 } catch (Throwable $retryError) {
                     $this->logReconnectDiagnostic($host, (int) $port, $error, $retryError);
                     return $this->recoverRefreshEndpoint($host, (int) $port, $knownDevice, $error);
@@ -632,6 +636,55 @@ class LocalThingsDeviceClient
         }
         return $this->withHostLock($host, function () use ($host, $port, $knownDevice) {
             return $this->readSnapshot($host, (int) $port, 12.0, true, $knownDevice, null, 45.0, false);
+        });
+    }
+
+    /** Une annonce multicast est un indice : vérifier le parent sur sa nouvelle adresse avant sauvegarde. */
+    public function readMovedDevice($host, $port, array $knownDevice)
+    {
+        $host = $this->validateHost($host);
+        $di = trim((string) ($knownDevice['ocf_di'] ?? ''));
+        $mode = $knownDevice['auth_mode'] ?? 'certificate';
+        if (self::normalizeIdentifier($di) === '' || !empty($knownDevice['subdevice_uuid'])
+            || !in_array($mode, array('certificate', 'owner_psk', self::AUTH_READ_ONLY), true)) {
+            return null;
+        }
+        $previous = $mode === 'owner_psk' ? $this->validateHost($knownDevice['previous_host'] ?? $host) : $host;
+        $verify = function () use ($host, $port, $knownDevice, $di, $mode, $previous) {
+            LocalThingsOperationDeadline::checkpoint();
+            $readOnly = $mode === self::AUTH_READ_ONLY;
+            $move = false;
+            if ($mode === 'owner_psk') {
+                // Exclusivement l'association locale de ce module. Le transport vérifie
+                // son UUID avant d'autoriser la lecture. Pas d'essai par certificat.
+                $store = new LocalThingsOwnerPsk($this->certificateStore->dataDirectory());
+                $credential = $store->load($host);
+                if ($credential === null && $previous !== $host) {
+                    $credential = $store->load($previous);
+                    $move = true;
+                }
+                if (($credential['device_uuid'] ?? '') !== $di) { return null; }
+                $session = $this->createOwnerPskSession($host, (int) $port, $credential);
+            } else {
+                if ($this->sessionAuthMode($host, $readOnly) !== $mode) { return null; }
+                $session = $this->createSession($host, (int) $port, $readOnly);
+            }
+            try {
+                $snapshot = $this->readSnapshot($host, (int) $port, 5.0, true, $knownDevice, $session, 15.0, true, $mode);
+                LocalThingsOperationDeadline::checkpoint();
+                LocalThingsDiscovery::checkpoint(true);
+                if ($move && !$store->moveVerified($previous, $host, $credential)) { return null; }
+                return $snapshot;
+            } finally {
+                $session->close();
+            }
+        };
+        if ($previous === $host) { return $this->withHostLock($host, $verify); }
+        // Même ordre pour deux changements de bail simultanés, même dans le sens inverse.
+        $hosts = array($previous, $host);
+        sort($hosts, SORT_STRING);
+        return $this->withHostLock($hosts[0], function () use ($hosts, $verify) {
+            return $this->withHostLock($hosts[1], $verify);
         });
     }
 
@@ -818,7 +871,12 @@ class LocalThingsDeviceClient
             'info',
             sprintf(__('[Command] Connexion à %1$s:%2$d', __FILE__), $host, (int) $port)
         );
+        $authMode = $this->sessionAuthMode($host, false);
+        if (($recipe['auth_mode'] ?? '') === 'owner_psk' && $authMode !== 'owner_psk') {
+            throw new RuntimeException(__('Identité de l’appareil OwnerPSK non confirmée', __FILE__));
+        }
         $sessionKey = $this->sessionCacheKey($host, (int) $port, false);
+        $sessionDi = '';
         $session = $this->cachedSession($sessionKey);
         $sessionSource = $session === null ? 'new' : 'cached';
         if ($session === null) {
@@ -835,6 +893,7 @@ class LocalThingsDeviceClient
             } else {
                 $session->connect(12.0);
             }
+            $sessionDi = $this->checkSessionIdentity($session, $sessionKey, $recipe['expected_di'] ?? '');
             $subdeviceUuid = strtolower(trim((string) ($recipe['subdevice_uuid'] ?? '')));
             if ($subdeviceUuid !== ''
                 && !preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/D', $subdeviceUuid)) {
@@ -958,7 +1017,7 @@ class LocalThingsDeviceClient
             throw $exception;
         } finally {
             if ($keepAlive) {
-                $this->cacheSession($sessionKey, $session);
+                $this->cacheSession($sessionKey, $session, $sessionDi);
             } else {
                 $this->dropCachedSession($sessionKey);
                 $session->close();
@@ -1265,8 +1324,25 @@ class LocalThingsDeviceClient
         return $session;
     }
 
+    /** Une IP réattribuée peut répondre normalement. L'identité vaut pour la session, pas pour l'IP. */
+    private function checkSessionIdentity(LocalThingsSession $session, $key, $expectedDi)
+    {
+        $expectedDi = self::normalizeIdentifier($expectedDi);
+        if ($expectedDi === '') { return ''; }
+        $actual = ($this->sessionCache[$key]['session'] ?? null) === $session
+            ? ($this->sessionCache[$key]['di'] ?? '') : '';
+        if ($actual === '') {
+            $device = $this->getOptional($session, array('oic', 'd'), 4.0);
+            $actual = trim((string) ($device['di'] ?? ''));
+        }
+        if ($actual !== $expectedDi) {
+            throw new RuntimeException(__('Identité OCF de l’appareil non confirmée', __FILE__));
+        }
+        return $actual;
+    }
+
     /** Mémorise une session pour les prochaines requêtes du démon. */
-    private function cacheSession($key, LocalThingsSession $session)
+    private function cacheSession($key, LocalThingsSession $session, $di = '')
     {
         $existing = $this->sessionCache[$key]['session'] ?? null;
         if ($existing !== null && $existing !== $session) {
@@ -1274,6 +1350,7 @@ class LocalThingsDeviceClient
         }
         $this->sessionCache[$key] = array(
             'session' => $session,
+            'di' => $di !== '' ? $di : ($existing === $session ? ($this->sessionCache[$key]['di'] ?? '') : ''),
             'last_used' => microtime(true),
         );
     }
@@ -1429,7 +1506,7 @@ class LocalThingsDeviceClient
      * @param LocalThingsSession|null $connectedSession Session déjà établie par l'appelant.
      * @return array<string,mixed>
      */
-    private function readSnapshot($host, $port, $handshakeTimeout, $includeIdentity = true, $knownDevice = array(), $connectedSession = null, $resourceBudget = null, $recoveryMode = false)
+    private function readSnapshot($host, $port, $handshakeTimeout, $includeIdentity = true, $knownDevice = array(), $connectedSession = null, $resourceBudget = null, $recoveryMode = false, $verifiedTransport = null)
     {
         if ((int) $port < 1 || (int) $port > 65535) {
             throw new InvalidArgumentException(__('Port LocalThings invalide', __FILE__));
@@ -1440,7 +1517,15 @@ class LocalThingsDeviceClient
             throw new InvalidArgumentException(__('UUID de sous-équipement invalide', __FILE__));
         }
         $readOnly = ($knownDevice['auth_mode'] ?? '') === self::AUTH_READ_ONLY;
-        $sessionKey = $this->sessionCacheKey($host, (int) $port, $readOnly);
+        // Pendant un déplacement DHCP la session est explicite et non mise en cache ;
+        // le magasin ne pointe pas encore vers la nouvelle adresse.
+        $authMode = $verifiedTransport ?? $this->sessionAuthMode($host, $readOnly);
+        $expectedDi = self::normalizeIdentifier($knownDevice['ocf_di'] ?? '');
+        if (($knownDevice['auth_mode'] ?? '') === 'owner_psk' && $authMode !== 'owner_psk') {
+            throw new RuntimeException(__('Identité de l’appareil OwnerPSK non confirmée', __FILE__));
+        }
+        $sessionKey = $host . ':' . (int) $port . ':' . $authMode;
+        $sessionDi = '';
         $keepAlive = false;
         if ($connectedSession !== null) {
             $session = $connectedSession;
@@ -1458,7 +1543,7 @@ class LocalThingsDeviceClient
         $this->log($sessionSource === 'new' ? 'info' : 'debug', '[Session] host=' . $host . ' port=' . (int) $port
             . ' localPort=' . $session->localPort()
             . ' source=' . $sessionSource
-            . ' mode=' . $this->sessionAuthMode($host, $readOnly));
+            . ' mode=' . $authMode);
         $started = microtime(true);
         $stage = 'négociation DTLS';
         try {
@@ -1479,6 +1564,9 @@ class LocalThingsDeviceClient
             $this->log('info', '[Refresh] host=' . $host . ' port=' . (int) $port
                 . ' localPort=' . $session->localPort()
                 . ' session_duration=' . $this->durationMs($started) . ' ms');
+            }
+            if (!$includeIdentity && $connectedSession === null && $expectedDi !== '') {
+                $sessionDi = $this->checkSessionIdentity($session, $sessionKey, $expectedDi);
             }
             $stage = $subdeviceUuid !== ''
                 ? 'lecture du sous-équipement UUID'
@@ -1523,6 +1611,10 @@ class LocalThingsDeviceClient
             if ($includeIdentity && $subdeviceUuid === '') {
                 usleep(200000);
                 $identity = $this->readIdentity($session, $recoveryMode ? 4.0 : 10.0);
+                $sessionDi = trim((string) ($identity['raw']['/oic/d']['di'] ?? ''));
+                if ($expectedDi !== '' && $sessionDi !== $expectedDi) {
+                    throw new RuntimeException(__('Identité OCF de l’appareil non confirmée', __FILE__));
+                }
             }
             $information = $resources['/information/vs/0'] ?? array();
             $serial = self::normalizeIdentifier(
@@ -1576,7 +1668,7 @@ class LocalThingsDeviceClient
             if ($subdeviceUuid !== '') {
                 self::decorateSubdeviceActions($mapped['entities'], $subdeviceUuid);
             }
-            if ($individualFallback && !$this->mapper->map(array_filter($resources, function ($rep, $href) {
+            if (($individualFallback || $verifiedTransport !== null) && !$this->mapper->map(array_filter($resources, function ($rep, $href) {
                 return self::isBusinessResource($href, $rep);
             }, ARRAY_FILTER_USE_BOTH))['entities']) {
                 throw new RuntimeException(__('Connexion DTLS réussie mais aucun état métier lisible via /device/0 ou /oic/res', __FILE__));
@@ -1616,7 +1708,7 @@ class LocalThingsDeviceClient
                     'di_verified' => trim((string) ($identity['raw']['/oic/d']['di'] ?? '')) !== '',
                     'host' => $host,
                     'port' => (int) $port,
-                    'auth_mode' => $readOnly ? self::AUTH_READ_ONLY : ($this->ownerPskCredential($host) !== null ? 'owner_psk' : 'certificate'),
+                    'auth_mode' => $authMode,
                     'serial' => $serial,
                     'name' => $name,
                     'manufacturer' => trim((string) (
@@ -1636,17 +1728,25 @@ class LocalThingsDeviceClient
                 'resources' => $resources,
             );
             $subdevices = array();
-            if ($includeIdentity && $subdeviceUuid === '' && !$recoveryMode) {
+            if ($verifiedTransport !== null && $subdeviceUuid === '' && $knownDeviceId !== '') {
+                // Ne pas changer la racine des identifiants de zone pendant le déplacement.
+                $deviceId = $knownDeviceId;
+                $snapshot['device']['device_id'] = $deviceId;
+            }
+            if ($includeIdentity && $subdeviceUuid === '' && (!$recoveryMode || $verifiedTransport !== null)) {
                 $ids = self::subdeviceIds($resources, $identity['raw']['/oic/res'] ?? array());
                 foreach ($ids as $uuid) {
                     try {
+                        LocalThingsOperationDeadline::checkpoint();
                         $subdevices[] = $this->readSnapshot($host, $port, 12.0, false, array(
                             'device_id' => $deviceId,
                             'parent_device_id' => $deviceId,
                             'subdevice_uuid' => $uuid,
                             'auth_mode' => $snapshot['device']['auth_mode'],
                             'manufacturer' => $snapshot['device']['manufacturer'],
-                        ), $session);
+                        ), $session, null, false, $verifiedTransport);
+                    } catch (LocalThingsDiscoveryCancelled | LocalThingsOperationDeadlineExceeded $stop) {
+                        throw $stop;
                     } catch (Throwable $subdeviceError) {
                         $this->log('info', '[Subdevice] UUID ' . $this->redactIdentifier($uuid)
                             . ' non matérialisé : ' . self::connectionFailureKind($subdeviceError));
@@ -1670,7 +1770,7 @@ class LocalThingsDeviceClient
             if ($connectedSession !== null) {
                 // La session appartient à l'appelant (diagnostic ou passerelle racine).
             } elseif ($keepAlive) {
-                $this->cacheSession($sessionKey, $session);
+                $this->cacheSession($sessionKey, $session, $sessionDi);
             } else {
                 $session->close();
             }
@@ -2089,6 +2189,11 @@ class LocalThingsDeviceClient
         return $value;
     }
 
+    protected function createOwnerPskSession($host, $port, array $credential)
+    {
+        return new LocalThingsSession(new LocalThingsOwnerPskTransport($host, $port, $credential), $this->logger);
+    }
+
     /**
      * Crée une session CoAP/DTLS munie du certificat propre à l'hôte.
      *
@@ -2101,7 +2206,7 @@ class LocalThingsDeviceClient
         if (!$readOnly) {
             $credential = $this->ownerPskCredential($host);
             if ($credential !== null) {
-                return new LocalThingsSession(new LocalThingsOwnerPskTransport($host, $port, $credential), $this->logger);
+                return $this->createOwnerPskSession($host, $port, $credential);
             }
         }
         list($certificatePath, $keyPath) = $readOnly ? array('', '') : $this->certificateStore->mintLeaf('host:' . $host);
@@ -2366,6 +2471,12 @@ class LocalThingsDiscovery
             throw new InvalidArgumentException(__('La découverte est limitée à ', __FILE__) . self::MAX_HOSTS . ' adresses');
         }
         return $networks;
+    }
+
+    /** Limite le suivi DHCP aux hôtes des réseaux configurés, sans lancer de recherche. */
+    public static function includesHost($host, array $networks)
+    {
+        return in_array($host, self::expandNetworks(self::validateNetworks($networks)), true);
     }
 
     /**

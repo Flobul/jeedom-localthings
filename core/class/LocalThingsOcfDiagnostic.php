@@ -540,7 +540,8 @@ class LocalThingsOcfDiagnostic
         $token = random_bytes(4);
         $deadline = microtime(true) + $timeout;
         $peers = array();
-        $initial = $this->buildGet('oic/res', $token, 0, 6);
+        // RFC 7252 §8.1 : le GET de groupe est NON ; les lectures unicast restent CON.
+        $initial = $this->buildGet('oic/res', $token, 0, 6, LocalThingsCoap::TYPE_NON);
         $nextSend = microtime(true) + 1.0;
         try {
             if (@stream_socket_sendto($socket, $initial, 0, $address . ':' . $targetPort) !== strlen($initial)) {
@@ -649,15 +650,15 @@ class LocalThingsOcfDiagnostic
         return true;
     }
 
-    /** Construit un GET CON avec URI-Path et Block2 (szx encoded). */
-    private function buildGet($path, $token, $blockNum, $szx)
+    /** Construit un GET avec URI-Path et Block2. */
+    private function buildGet($path, $token, $blockNum, $szx, $type = LocalThingsCoap::TYPE_CON)
     {
         $options = array();
         foreach (explode('/', trim($path, '/')) as $segment) {
             $options[] = array(LocalThingsCoap::OPTION_URI_PATH, $segment);
         }
         $options[] = array(LocalThingsCoap::OPTION_BLOCK2, LocalThingsCoap::blockValue($blockNum, false, $szx));
-        return LocalThingsCoap::build(LocalThingsCoap::TYPE_CON, LocalThingsCoap::METHOD_GET, random_int(0, 65535), $token, $options);
+        return LocalThingsCoap::build($type, LocalThingsCoap::METHOD_GET, random_int(0, 65535), $token, $options);
     }
 
     /** Lit /oic/d en unicast vers un port répondeur et retourne di (usage interne, jamais journalisé). */

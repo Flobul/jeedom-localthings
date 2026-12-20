@@ -54,9 +54,12 @@ run_test "Refrigerator metadata modes and independent door fields" php .github/c
 run_test "Refrigerator display semantics and EHS primary measurements" php .github/ci/functional/widget_feedback_test.php
 run_test "Routine refresh log levels preserve error visibility" php .github/ci/functional/routine_logging_test.php
 run_test "Air-conditioner custom and advanced commands survive synchronization" php .github/ci/functional/airconditioner_commands_test.php
+run_test "Climate mode synchronization preserves existing IDs" run_discovery_test .github/ci/functional/climate_sync_test.php
 run_test "CoAP response correlation, retries and block transfer" php .github/ci/functional/coap_response_correlation_test.php
 run_test "UDP relay and DTLS peer pinning" php .github/ci/functional/udp_relay_test.php
 run_test "Discovery lifecycle and error recovery" run_discovery_test
+run_test "DHCP multicast uses a non-confirmable GET" php .github/ci/functional/dhcp_multicast_test.php
+run_test "DHCP checks identity before persistence" run_discovery_test .github/ci/functional/dhcp_follow_test.php
 run_test "Certificate routing evidence remains private and short-lived" run_discovery_test .github/ci/functional/certificate_access_test.php
 run_test "Verified certificates bypass PSK exclusion without weakening unverified endpoints" run_discovery_test .github/ci/functional/certificate_routing_test.php
 # Test de comparaison désactivé : son harness ne simule pas

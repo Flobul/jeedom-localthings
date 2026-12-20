@@ -13,6 +13,12 @@ mobile_template = (root / "core/template/mobile/localthings.device.template.html
 css = (root / "core/template/css/localthings.widget.css").read_text(encoding="utf-8")
 
 checks = {
+    # plan.js positions the first non-script element returned by DOMparseHTML.
+    "Design must receive a widget, not the stylesheet, as root": all(
+        template.lstrip().startswith('<div class="eqLogic eqLogic-widget ')
+        and 'localthings.widget.css' in template.split('<center', 1)[0]
+        for template in (dashboard_template, mobile_template)
+    ),
     "invalid write values are command rejections": "catch (InvalidArgumentException $exception)" in client
     and "new LocalThingsCommandRejectedException($exception->getMessage()" in client,
     "unverified writes are not reported as success": "$verification['matched'] !== true" in client,

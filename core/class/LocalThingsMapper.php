@@ -209,7 +209,11 @@ class LocalThingsMapper
             return 'refrigerator';
         }
         if (isset($resources['/wind/strength/vs/0']) || isset($resources['/airflow/0'])) {
-            return isset($resources['/temperature/desired/0']) ? 'airconditioner' : 'air_purifier';
+            // Plusieurs cartes Samsung ne publient que les deux ressources de température propriétaires.
+            $modes = $resources['/mode/vs/0']['x.com.samsung.da.supportedModes'] ?? array();
+            $vendorAc = isset($resources['/temperature/control/vs/0'], $resources['/temperatures/vs/0'])
+                && is_array($modes) && in_array('Cool', $modes, true);
+            return isset($resources['/temperature/desired/0']) || $vendorAc ? 'airconditioner' : 'air_purifier';
         }
         return 'unknown';
     }
@@ -268,6 +272,12 @@ class LocalThingsMapper
                     'options' => $this->optionsFor($field, $rawValue, $representation, $href),
                     'actions' => $actions,
                 );
+                if ($actions && (($href === '/airflow/vs/0' && $field === 'x.com.samsung.da.speedLevel')
+                    || ($href === '/wind/strength/vs/0' && $field === 'x.com.samsung.da.modes'))
+                    && $this->deviceType($resources) === 'airconditioner') {
+                    $entity['name'] = __('Ventilation', __FILE__);
+                    $entity['options'] = array_column($actions[0]['options'] ?? array(), 'value');
+                }
                 $entities[] = $entity;
                 $states[$key] = $value;
             }
@@ -478,6 +488,10 @@ class LocalThingsMapper
             $encoding = 'on_off';
         }
         $representation = $resources[$href] ?? array();
+        if (self::isFanMetadata($href, $field)
+            || ($href === '/mode/0' && $field === 'modes' && is_string($value) && strpos($value, 'HOMECARE_') === 0)) {
+            throw new InvalidArgumentException(__('Valeur absente de la liste autorisée', __FILE__));
+        }
         if ($href === '/mode/vs/0' && $field === 'x.com.samsung.da.modes') {
             // Les scénarios peuvent conserver une recette créée avant le filtrage.
             $modeRepresentation = $representation;
@@ -518,6 +532,14 @@ class LocalThingsMapper
             $encoding = 'ehs_temperature';
         }
         switch ($encoding) {
+            case 'airflow_level':
+                if ($href !== '/airflow/vs/0' || $field !== 'x.com.samsung.da.speedLevel'
+                    || (!is_string($value) && !is_int($value))
+                    || !in_array((string) $value, $this->airflowLevels($resources), true)) {
+                    throw new InvalidArgumentException(__('Valeur absente de la liste autorisée', __FILE__));
+                }
+                $bodyValue = (string) $value;
+                break;
             case 'ehs_temperature':
                 if (!is_numeric($value) || !is_finite((float) $value)) {
                     throw new InvalidArgumentException(__('Valeur numérique invalide', __FILE__));
@@ -693,6 +715,60 @@ class LocalThingsMapper
         return true;
     }
 
+    /** Les libellés et capacités décrivent le sélecteur, pas des cibles d'écriture. */
+    private static function isFanMetadata($href, $field)
+    {
+        return ($href === '/wind/strength/vs/0' && $field === 'x.com.samsung.da.modesName')
+            || ($href === '/airflow/vs/0' && $field === 'x.com.samsung.da.supportedSpeedLevels');
+    }
+
+    /** Les cartes ARTIK utilisent speedLevel (texte), les plus récentes /wind/strength. */
+    private function airflowLevels($resources)
+    {
+        $airflow = $resources['/airflow/vs/0'] ?? array();
+        $current = $airflow['x.com.samsung.da.speedLevel'] ?? null;
+        if ((!is_string($current) && !is_int($current)) || !preg_match('/^[0-4]$/D', (string) $current)
+            || isset($resources['/wind/strength/vs/0']) || $this->deviceType($resources) !== 'airconditioner') {
+            return array();
+        }
+        $levels = array('0', '1', '2', '3', '4');
+        $field = 'x.com.samsung.da.supportedSpeedLevels';
+        if (!array_key_exists($field, $airflow)) {
+            // /information est filtré sur le trajet réel. Identifier la variante HVAC
+            // par les deux représentations de vitesse et ses modes de fonctionnement.
+            $modes = $resources['/mode/vs/0']['x.com.samsung.da.supportedModes']
+                ?? ($resources['/mode/0']['supportedModes'] ?? array());
+            $speed = $resources['/airflow/0']['speed'] ?? null;
+            return is_scalar($speed) && (string) $speed === (string) $current && is_array($modes)
+                && in_array('Wind', $modes, true) && in_array('Cool', $modes, true) ? $levels : array();
+        }
+        if (!is_array($airflow[$field])) { return array(); }
+        $allowed = array();
+        foreach ($airflow[$field] as $level) {
+            if ((is_string($level) || is_int($level)) && in_array((string) $level, $levels, true)) {
+                $allowed[] = (string) $level;
+            }
+        }
+        return array_values(array_unique($allowed));
+    }
+
+    private function fanOptions($options, $representation)
+    {
+        $labels = array('auto', 'low', 'medium', 'high', 'Turbo');
+        $names = $representation['x.com.samsung.da.modesName'] ?? array();
+        $codes = $representation['x.com.samsung.da.supportedModes'] ?? array();
+        $choices = $this->labelOptions('', $options);
+        foreach ($choices as &$choice) {
+            $code = $choice['value'];
+            $index = is_array($codes) ? array_search($code, $codes, true) : false;
+            $name = $index !== false && is_array($names) && isset($names[$index]) && is_string($names[$index])
+                ? $names[$index] : ($labels[$code] ?? $code);
+            $choice['label'] = $this->optionLabel('', strtolower($name) === 'mid' ? 'medium' : $name);
+        }
+        unset($choice);
+        return $choices;
+    }
+
     /**
      * Génère uniquement les actions dont le contrat d'écriture est connu.
      *
@@ -707,6 +783,13 @@ class LocalThingsMapper
     {
         $actions = array();
         $recipe = array('href' => $href, 'field' => $field);
+        if ($href === '/airflow/vs/0' && $field === 'x.com.samsung.da.speedLevel'
+            && $this->deviceType($resources) === 'airconditioner') {
+            $levels = $this->airflowLevels($resources);
+            $recipe['encoding'] = 'airflow_level';
+            return !$levels ? array() : array($this->valueAction('set', __('Choisir', __FILE__), 'select',
+                $recipe, $this->fanOptions($levels, $representation)));
+        }
         $ehsVendorPower = isset($resources['/power/vs/0'])
             && (isset($resources['/mode/dhw/vs/0'])
                 || isset($resources['/power/dhw/vs/0'])
@@ -788,7 +871,10 @@ class LocalThingsMapper
                 __('Choisir', __FILE__),
                 'select',
                 $recipe,
-                $this->labelOptions($field, $options)
+                $href === '/wind/strength/vs/0' && $field === 'x.com.samsung.da.modes'
+                    && $this->deviceType($resources) === 'airconditioner'
+                    ? $this->fanOptions($options, $representation)
+                    : $this->labelOptions($field, $options)
             );
             return $actions;
         }
@@ -1496,6 +1582,10 @@ class LocalThingsMapper
                 }
                 if ($href === '/mode/vs/0' && $field === 'x.com.samsung.da.modes') {
                     $options = array_values(array_diff($options, $this->readOnlyModeTokens($representation)));
+                } elseif ($href === '/mode/0' && $field === 'modes') {
+                    $options = array_values(array_filter($options, static function ($mode) {
+                        return strpos((string) $mode, 'HOMECARE_') !== 0;
+                    }));
                 }
                 return $options;
             }
@@ -1589,6 +1679,7 @@ class LocalThingsMapper
             'eco' => __('Éco', __FILE__),
             'heat' => __('Chauffage', __FILE__),
             'fan' => __('Ventilation', __FILE__),
+            'wind' => __('Ventilation seule', __FILE__),
             'dry' => __('Déshumidification', __FILE__),
             'quiet' => __('Silencieux', __FILE__),
             'nano' => __('WindFree', __FILE__),
@@ -1744,7 +1835,7 @@ class LocalThingsMapper
         if (!is_string($field) || $field === '' || preg_match(self::SENSITIVE_PATTERN, $field)) {
             return false;
         }
-        if ($this->endsWith($field, '.options') || stripos($field, 'supportedModes') !== false) {
+        if (self::isFanMetadata($href, $field) || $this->endsWith($field, '.options') || stripos($field, 'supportedModes') !== false) {
             return false;
         }
         if (strpos((string) $href, '/temperatures/') === 0

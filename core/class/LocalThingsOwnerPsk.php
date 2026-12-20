@@ -80,6 +80,16 @@ class LocalThingsOwnerPsk
         return self::validate($data);
     }
 
+    /** Sous verrou des deux hôtes, après vérification DTLS et lecture métier uniquement. */
+    public function moveVerified($previousHost, $host, array $verified)
+    {
+        if ($previousHost === $host || $this->load($previousHost) !== $verified || $this->load($host) !== null) {
+            return false;
+        }
+        // Même répertoire privé : renommer conserve les permissions et ne duplique pas la clé.
+        return rename($this->path($previousHost), $this->path($host));
+    }
+
     /** Publish only after a fresh PSK session proved the expected device and protected access. */
     public function saveVerified($host, array $credential)
     {

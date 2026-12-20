@@ -37,11 +37,18 @@ class CertificateRoutingSession extends LocalThingsSession
         $path = '/' . implode('/', (array) $pathSegments);
         self::$gets[] = $path;
         if ($path === '/device/0') {
-            $payload = array(array('href' => '/power/0', 'rep' => array('rt' => array('oic.r.switch.binary'), 'value' => true)));
+            $payload = array(
+                array('href' => '/power/0', 'rep' => array('rt' => array('oic.r.switch.binary'), 'value' => true)),
+                array('href' => '/airflow/0', 'rep' => array('speed' => 3)),
+                array('href' => '/airflow/vs/0', 'rep' => array('x.com.samsung.da.speedLevel' => '3')),
+                array('href' => '/temperature/desired/0', 'rep' => array('temperature' => 22)),
+                array('href' => '/mode/vs/0', 'rep' => array('x.com.samsung.da.modes' => array('Heat'),
+                    'x.com.samsung.da.supportedModes' => array('Cool', 'Dry', 'Wind', 'Auto', 'Heat'))),
+            );
         } elseif ($path === '/oic/d') {
             $payload = array('di' => '01234567-89ab-cdef-0123-456789abcdef', 'n' => 'Synthetic dual-auth AC');
         } elseif ($path === '/oic/p') {
-            $payload = array('mnmn' => 'Samsung', 'mnmo' => 'SYNTHETIC_AC');
+            $payload = array('mnmn' => 'Samsung', 'mnmo' => 'ARTIK051_KRAC_18K');
         } else { $payload = array(); }
         return array(69, LocalThingsCbor::encode($payload));
     }
@@ -108,6 +115,12 @@ try {
 checkCertificateRouting(!is_file($root . '/resources/owner_psk_transport.calls'), 'Verified certificate must skip the PSK preflight entirely');
 checkCertificateRouting($client->sessions === 1 && count($snapshot['entities']) > 0, 'Discovery still requires real business snapshot mapping');
 checkCertificateRouting(in_array('/device/0', CertificateRoutingSession::$gets, true), 'Business resource is read before accepting a device');
+$fan = array_values(array_filter($snapshot['entities'], function ($entity) {
+    return ($entity['actions'][0]['extra']['recipe']['encoding'] ?? '') === 'airflow_level';
+}));
+checkCertificateRouting(count($fan) === 1, 'AC fan must work on real snapshots without the filtered /information resource');
+$write = (new LocalThingsMapper())->buildWrite($fan[0]['actions'][0]['extra']['recipe'], '2', $snapshot['resources']);
+checkCertificateRouting($write['body'] === array('x.com.samsung.da.speedLevel' => '2'), 'Fan speed keeps its string encoding');
 $store->clearCertificateAccess('127.0.0.1', 49155);
 CertificateRoutingSession::$gets = array();
 $client = new CertificateRoutingClient('', $store, '', new LocalThingsMapper());

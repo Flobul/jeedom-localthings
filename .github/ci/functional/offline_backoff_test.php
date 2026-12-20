@@ -63,6 +63,7 @@ final class OfflineBackoffEquipment
 {
     public $refreshException = null;
     public $onRefresh = null;
+    public $saveCount = 0;
     public $configuration = array(
         'last_refresh' => 0,
         'offline_retry_failures' => 0,
@@ -117,6 +118,7 @@ final class OfflineBackoffEquipment
 
     public function save($direct = false)
     {
+        $this->saveCount++;
     }
 
     public function getHumanName()
@@ -172,6 +174,9 @@ try {
     $equipment->setFailRefresh(false);
     $equipment->configuration['last_refresh'] = 0;
     localthings::pollDirect();
+    if ($equipment->saveCount !== 1) {
+        throw new RuntimeException('A successful recovery must not overwrite the canonical snapshot with the old IP');
+    }
     if ((int) $equipment->configuration['offline_retry_failures'] !== 0) {
         throw new RuntimeException('A successful retry must reset the transient OwnerPSK failure count');
     }

@@ -29,7 +29,7 @@ require_once __DIR__ . '/LocalThingsLegacySecret.php';
  */
 class localthings extends eqLogic
 {
-    public static $_pluginVersion = '0.10.4';
+    public static $_pluginVersion = '0.11.0';
     public static $_widgetPossibility = array('custom' => true, 'custom::layout' => true);
     private static $daemonDeviceClient = null;
     private static $discoveryLease = null;
@@ -187,7 +187,9 @@ class localthings extends eqLogic
                 continue;
             }
             foreach ($matches as $candidate) {
-                if (is_object($candidate) && trim((string) $candidate->getConfiguration('subdevice_uuid', '')) === '') {
+                if (is_object($candidate) && trim((string) $candidate->getConfiguration('subdevice_uuid', '')) === ''
+                    && trim((string) $candidate->getConfiguration($key, '')) === $value
+                    && self::identityCompatible($candidate, $device)) {
                     return $candidate;
                 }
             }
@@ -642,16 +644,20 @@ class localthings extends eqLogic
         if ($deviceId === '' || strlen($deviceId) > 255) {
             throw new InvalidArgumentException(__('Identifiant d’appareil invalide', __FILE__));
         }
-        $eqLogic = self::byDeviceId($deviceId);
         $subdeviceUuid = trim((string) ($device['subdevice_uuid'] ?? ''));
-        if (!is_object($eqLogic) && $subdeviceUuid === '') {
-            $eqLogic = self::byEndpoint(
-                (string) ($device['host'] ?? ''),
-                (int) ($device['port'] ?? 0)
-            );
+        $eqLogic = self::byDeviceId($deviceId);
+        if (is_object($eqLogic) && !self::identityCompatible($eqLogic, $device)) {
+            $eqLogic = null;
         }
         if (!is_object($eqLogic) && $subdeviceUuid === '') {
             $eqLogic = self::byStableIdentity($device);
+        }
+        if (!is_object($eqLogic) && $subdeviceUuid === '') {
+            $eqLogic = self::byEndpoint(
+                (string) ($device['host'] ?? ''),
+                (int) ($device['port'] ?? 0),
+                $device
+            );
         }
         $isNew = !is_object($eqLogic);
         if ($isNew) {
@@ -727,6 +733,20 @@ class localthings extends eqLogic
         return null;
     }
 
+    /** Un bail DHCP ne doit pas fusionner deux identités différentes ni un parent et un enfant. */
+    private static function identityCompatible($equipment, array $device)
+    {
+        if (trim((string) $equipment->getConfiguration('subdevice_uuid', '')) !== trim((string) ($device['subdevice_uuid'] ?? ''))) {
+            return false;
+        }
+        foreach (array('ocf_di', 'serial') as $key) {
+            $known = trim((string) $equipment->getConfiguration($key, ''));
+            $received = trim((string) ($device[$key] ?? ''));
+            if ($known !== '' && $received !== '') { return $known === $received; }
+        }
+        return true;
+    }
+
     /**
      * Recherche un équipement existant par adresse et port.
      *
@@ -734,7 +754,7 @@ class localthings extends eqLogic
      * @param int $port Port DTLS.
      * @return localthings|null
      */
-    private static function byEndpoint($host, $port)
+    private static function byEndpoint($host, $port, array $device)
     {
         if ($host === '' || $port === 0) {
             return null;
@@ -743,6 +763,7 @@ class localthings extends eqLogic
             if (
                 (string) $eqLogic->getConfiguration('host') === (string) $host
                 && (int) $eqLogic->getConfiguration('port') === (int) $port
+                && self::identityCompatible($eqLogic, $device)
             ) {
                 return $eqLogic;
             }
@@ -909,7 +930,7 @@ class localthings extends eqLogic
      * @param string $previousGenerated Dernière liste générée connue.
      * @return string
      */
-    private static function mergeListValueOrder($stored, $generated, $previousGenerated = '')
+    private static function mergeListValueOrder($stored, $generated, $previousGenerated = '', $refreshLabels = false)
     {
         $parse = static function ($list) {
             $entries = array();
@@ -932,7 +953,8 @@ class localthings extends eqLogic
         foreach ($parse($stored) as $value => $entry) {
             if (isset($generatedEntries[$value])) {
                 // Le libellé saisi par l’utilisateur prévaut sur la traduction générée.
-                $ordered[] = $entry;
+                $ordered[] = $refreshLabels && ($previousEntries[$value] ?? null) === $entry
+                    ? $generatedEntries[$value] : $entry;
                 unset($generatedEntries[$value]);
                 continue;
             }
@@ -979,6 +1001,27 @@ class localthings extends eqLogic
         return $allowed;
     }
 
+    /** Ne regrouper que les deux sélecteurs HVAC équivalents d'un même climatiseur. */
+    private static function duplicateClimateMode($eqLogic, $entities)
+    {
+        if ($eqLogic->getConfiguration('device_type', '') !== 'airconditioner') { return ''; }
+        $modes = array();
+        foreach ($entities as $entity) {
+            $key = (string) ($entity['key'] ?? '');
+            if (!preg_match('/^mode_(vs_)?0_modes_/', $key, $match)) { continue; }
+            $action = $entity['actions'][0] ?? array();
+            if (($action['subtype'] ?? '') !== 'select' || empty($action['options'])) { continue; }
+            $role = empty($match[1]) ? 'standard' : 'vendor';
+            $values = array_column($action['options'], 'value');
+            sort($values, SORT_STRING);
+            $modes[$role] = array('key' => $key, 'values' => $values);
+        }
+        if (!isset($modes['vendor'], $modes['standard'])
+            || $modes['vendor']['values'] !== $modes['standard']['values']) { return ''; }
+        $preferred = $eqLogic->getCmd('action', self::commandLogicalId('action', $modes['vendor']['key'] . '::set'));
+        return is_object($preferred) && !$preferred->getIsVisible() ? '' : $modes['standard']['key'];
+    }
+
     /**
      * Synchronise les commandes Jeedom gérées avec les entités du mappeur.
      *
@@ -989,6 +1032,7 @@ class localthings extends eqLogic
     private static function syncCommands($eqLogic, $entities)
     {
         $nameRegistry = self::commandNameRegistry($eqLogic);
+        $duplicateMode = self::duplicateClimateMode($eqLogic, $entities);
         $processedEntityKeys = array();
         $actionBearingEntityKeys = array();
         $desiredActionLogicalIds = array();
@@ -1003,6 +1047,9 @@ class localthings extends eqLogic
             }
             $logicalId = self::commandLogicalId('info', $entityKey);
             $info = $eqLogic->getCmd('info', $logicalId);
+            // Ne pas créer le doublon. S'il existe, conserver ses IDs, états et scénarios.
+            $duplicate = $entityKey === $duplicateMode;
+            if ($duplicate && !is_object($info)) { continue; }
             if (!is_object($info)) {
                 $info = new localthingsCmd();
                 $info->setEqLogic_id($eqLogic->getId());
@@ -1010,6 +1057,10 @@ class localthings extends eqLogic
                 $info->setType('info');
                 $info->setIsVisible(1);
                 $info->setIsHistorized(0);
+            }
+            if ($duplicate && !$info->getConfiguration('climateModeReviewed', 0)) {
+                if ($info->getName() === $info->getConfiguration('generatedName', '')) { $info->setIsVisible(0); }
+                $info->setConfiguration('climateModeReviewed', 1);
             }
             self::releaseCommandName($nameRegistry, $info);
             $generatedInfoName = (string) ($entity['name'] ?? $entityKey);
@@ -1063,6 +1114,15 @@ class localthings extends eqLogic
                 $actionLogicalId = self::commandLogicalId('action', $actionIdentity);
                 $desiredActionLogicalIds[$actionLogicalId] = true;
                 $command = $eqLogic->getCmd('action', $actionLogicalId);
+                if ($duplicate && !is_object($command)) { continue; }
+                if ($duplicate && !$command->getConfiguration('climateModeReviewed', 0)) {
+                    $original = (string) $command->getConfiguration('generatedName', '');
+                    if (in_array($command->getName(), array($original, $original . ' (2)'), true)
+                        && $command->getConfiguration('listValue') === $command->getConfiguration('generatedListValue')) {
+                        $command->setIsVisible(0);
+                    }
+                    $command->setConfiguration('climateModeReviewed', 1);
+                }
                 if (!is_object($command)) {
                     $command = new localthingsCmd();
                     $command->setEqLogic_id($eqLogic->getId());
@@ -1076,10 +1136,17 @@ class localthings extends eqLogic
                     $actionSubtype = 'other';
                 }
                 $generatedActionName = self::generatedActionName($entityKey, $infoName, $action, $actionSubtype);
+                // Le suffixe de collision appartient au nom généré du sélecteur, pas à un renommage utilisateur.
+                $fanSelector = preg_match('/^(wind_strength_vs_0_modes|airflow_vs_0_speedLevel)_/', $entityKey)
+                    && $eqLogic->getConfiguration('device_type', '') === 'airconditioner';
+                $previousName = (string) $command->getConfiguration('generatedName', '');
+                if ($fanSelector && $previousName !== '' && $command->getName() === $previousName . ' (2)') {
+                    $previousName = $command->getName();
+                }
                 $preferredActionName = self::preserveGeneratedValue(
                     (string) $command->getName(),
                     $generatedActionName,
-                    (string) $command->getConfiguration('generatedName', '')
+                    $previousName
                 );
                 $command->setName(self::reserveCommandName($nameRegistry, $preferredActionName, $actionLogicalId));
                 $command->setConfiguration('generatedName', $generatedActionName);
@@ -1128,7 +1195,8 @@ class localthings extends eqLogic
                         self::mergeListValueOrder(
                             $storedListValue,
                             $generatedListValue,
-                            $previousGeneratedListValue
+                            $previousGeneratedListValue,
+                            $fanSelector || preg_match('/^mode_(vs_)?0_modes_/', $entityKey)
                         )
                     );
                     $command->setConfiguration('generatedListValue', $generatedListValue);
@@ -1158,6 +1226,20 @@ class localthings extends eqLogic
             }
         }
 
+        // Avant la séparation code/libellé, modesName générait même un sélecteur.
+        // Ne pas supprimer les IDs installés, mais retirer ces métadonnées de la tuile.
+        if ($eqLogic->getConfiguration('device_type', '') === 'airconditioner') {
+            foreach (array('info', 'action') as $type) {
+                foreach ($eqLogic->getCmd($type) as $cmd) {
+                    if ($cmd->getIsVisible() && $cmd->getConfiguration('managedByLocalThings', 0)
+                        && preg_match('/^(wind_strength_vs_0_modesName|airflow_vs_0_supportedSpeedLevels)_/',
+                            (string) $cmd->getConfiguration('entityKey', ''))) {
+                        $cmd->setIsVisible(0);
+                        $cmd->save();
+                    }
+                }
+            }
+        }
         // Partial reads must preserve existing scenario references. The execute
         // guard also rejects hidden actions when called from a scenario.
         if ($eqLogic->getConfiguration('auth_mode', 'certificate') === LocalThingsDeviceClient::AUTH_READ_ONLY) {
@@ -1548,10 +1630,14 @@ class localthings extends eqLogic
     {
         self::reloadLogConfiguration();
         $now = time();
+        $refreshedChildren = array();
         foreach (self::byType(__CLASS__, true) as $eqLogic) {
             // Céder uniquement entre deux appareils, jamais au milieu d'une
             // transaction DTLS. Les appareils non lus restent dus au prochain tick.
             if (is_callable($shouldYield) && call_user_func($shouldYield)) { return; }
+            // La liste vient du début du passage. Un parent peut avoir déjà relu
+            // et enregistré ses zones à une autre adresse pendant ce même tour.
+            if (isset($refreshedChildren[$eqLogic->getConfiguration('device_id', '')])) { continue; }
             $online = self::equipmentIsOnline($eqLogic);
             $interval = self::pollIntervalSecondsForState($online);
             $failureCount = (int) $eqLogic->getConfiguration('offline_retry_failures', 0);
@@ -1566,10 +1652,16 @@ class localthings extends eqLogic
                 continue;
             }
             try {
-                $eqLogic->refreshDirect();
+                // registerSnapshot() a déjà sauvegardé la configuration canonique.
+                // Ne pas réécrire l'ancienne IP ou l'ancien port avec l'objet du poll.
+                $snapshot = $eqLogic->refreshDirect();
+                foreach ($snapshot['subdevices'] ?? array() as $child) {
+                    if (!empty($child['device']['device_id'])) {
+                        $refreshedChildren[$child['device']['device_id']] = true;
+                    }
+                }
                 if ($failureCount > 0) {
                     $eqLogic->setConfiguration('offline_retry_failures', 0);
-                    $eqLogic->save(true);
                 }
             } catch (Throwable $exception) {
                 if (self::isLocalOperationFailure($exception)) {
@@ -1926,14 +2018,18 @@ class localthings extends eqLogic
             if (!isset($snapshot)) {
                 // Bail DHCP changé : tenter de suivre l'appareil par di avant de le
                 // marquer mort (upstream #469/#647). Une seule relance sur la nouvelle adresse.
-                $followed = $this->followDeviceByDi($host, $port);
-                if ($followed === null) {
-                    throw $error;
-                }
-                $snapshot = self::deviceClient()->refresh($followed['host'], $followed['port'], $this->knownDeviceContext());
+                if (self::isLocalOperationFailure($error)) { throw $error; }
+                $snapshot = $this->followDeviceByDi($host, $port);
+                if ($snapshot === null) { throw $error; }
             }
         }
         $summary = self::registerSnapshot($snapshot);
+        if ($summary['host'] !== $host) {
+            log::add(__CLASS__, 'info', sprintf(
+                __('[Suivi IP] %1$s : adresse mise à jour par redécouverte di (bail DHCP changé)', __FILE__),
+                $this->getHumanName()
+            ));
+        }
         $this->setConfiguration('offline_retry_failures', 0);
         if ($inventoryDue && isset($summary['id'])) {
             // Persister sur l'objet canonique que registerSnapshot vient de sauver
@@ -1973,45 +2069,32 @@ class localthings extends eqLogic
         return self::inventoryRefreshDecision($interval, $last, time(), $isSubdevice);
     }
 
-    /**
-     * Suit un appareil dont le bail DHCP a changé : redécouverte par di sur le LAN
-     * (multicast toute IPv4), met à jour host/port et retourne la nouvelle adresse.
-     * Retourne null si di inconnu ou appareil non retrouvé (l'appelant marque offline).
-     * di jamais journalisé ; aucune commande ni personnalisation n'est touchée.
-     * @return array{host:string,port:int}|null
-     */
+    /** Vérifie une adresse candidate sans modifier l’équipement avant registerSnapshot(). */
     private function followDeviceByDi($currentHost, $currentPort)
     {
-        $di = trim((string) $this->getConfiguration('ocf_di', ''));
-        if ($di === '') {
+        $context = $this->knownDeviceContext();
+        $di = trim($context['ocf_di']);
+        if ($di === '' || $context['subdevice_uuid'] !== '' || $context['auth_mode'] === 'legacy_token') {
             return null;
         }
-        $logger = function ($level, $message) {
-            log::add(__CLASS__, $level, $message);
-        };
         try {
-            $found = (new LocalThingsOcfDiagnostic($currentHost))->discoverHostByDi($di, $logger);
-        } catch (LocalThingsDiscoveryCancelled $cancel) {
+            LocalThingsOperationDeadline::checkpoint();
+            $found = (new LocalThingsOcfDiagnostic($currentHost))->discoverHostByDi($di, function ($level, $message) {
+                log::add(__CLASS__, 'debug', $message);
+            });
+            LocalThingsOperationDeadline::checkpoint();
+            $host = (string) ($found['ip'] ?? '');
+            if ($host === '' || !LocalThingsDiscovery::includesHost($host, self::configuredNetworks())) { return null; }
+            $ports = LocalThingsDeviceClient::recoveryPorts($found['ports'] ?? array(), 0);
+            $port = in_array($currentPort, $ports, true) ? $currentPort : ($ports[0] ?? $currentPort);
+            if ($host === $currentHost && $port === $currentPort) { return null; }
+            $context['previous_host'] = $currentHost;
+            return self::deviceClient()->readMovedDevice($host, $port, $context);
+        } catch (LocalThingsDiscoveryCancelled | LocalThingsOperationDeadlineExceeded $cancel) {
             throw $cancel;
         } catch (Throwable $error) {
             return null;
         }
-        if (!is_array($found) || empty($found['ip'])) {
-            return null;
-        }
-        $newHost = (string) $found['ip'];
-        $ports = isset($found['ports']) ? (array) $found['ports'] : array();
-        $newPort = $ports ? (int) $ports[0] : (int) $currentPort;
-        if ($newHost !== $currentHost || $newPort !== (int) $currentPort) {
-            $this->setConfiguration('host', $newHost);
-            $this->setConfiguration('port', $newPort);
-            $this->save(true);
-            log::add(__CLASS__, 'info', sprintf(
-                __('[Suivi IP] %1$s : adresse mise à jour par redécouverte di (bail DHCP changé)', __FILE__),
-                $this->getHumanName()
-            ));
-        }
-        return array('host' => $newHost, 'port' => $newPort);
     }
 
     /**
@@ -2752,6 +2835,8 @@ class localthingsCmd extends cmd
         // L'équipement est l'autorité du routage, y compris pour les recettes
         // générées par une ancienne version sans namespace de sous-équipement.
         $recipe['subdevice_uuid'] = trim((string) $eqLogic->getConfiguration('subdevice_uuid', ''));
+        $recipe['expected_di'] = trim((string) $eqLogic->getConfiguration('ocf_di', ''));
+        $recipe['auth_mode'] = (string) $eqLogic->getConfiguration('auth_mode', 'certificate');
         if ($this->getSubType() === 'select') {
             $recipe['allowed'] = localthings::commandAllowedValues(
                 $recipe,

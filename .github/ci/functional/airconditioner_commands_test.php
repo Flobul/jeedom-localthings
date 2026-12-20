@@ -434,6 +434,78 @@ try {
         'The tropical-night command must remain present when Sleep returns to zero'
     );
 
+    // ARTIK051: airflow speed and the HVAC mode "Wind" are separate controls.
+    $speed = 'x.com.samsung.da.speedLevel';
+    $supportedSpeeds = 'x.com.samsung.da.supportedSpeedLevels';
+    $legacy = array(
+        '/airflow/0' => array('speed' => 3, 'direction' => 'Fix'),
+        '/airflow/vs/0' => array($speed => '3', 'x.com.samsung.da.direction' => 'Fix'),
+        '/temperature/desired/0' => array('temperature' => 22),
+        '/mode/0' => array('modes' => array('Cool'), 'supportedModes' => array('Auto', 'Cool', 'Wind', 'Heat')),
+    );
+    $fanActions = function ($resources) use ($mapper) {
+        $found = array();
+        foreach ($mapper->map($resources)['entities'] as $entity) {
+            if (preg_match('/^(airflow_|wind_strength_)/', $entity['key']) && $entity['actions']) {
+                $found[] = $entity;
+            }
+        }
+        return $found;
+    };
+    $fans = $fanActions($legacy);
+    assertAcCommand(count($fans) === 1 && $fans[0]['name'] === 'Ventilation', 'Missing ARTIK fan selector');
+    $fan = $fans[0]['actions'][0];
+    assertAcCommand($fan['subtype'] === 'select' && $fans[0]['value'] === '3'
+        && array_column($fan['options'], 'label') === array('Automatique', 'Faible', 'Moyen', 'Élevé', 'Turbo')
+        && LocalThingsWidget::group('airconditioner', $fan['target'], 'action', 'select') === 'settings',
+        'Use AC fan labels and keep the current speed selected');
+    $fanRecipe = $fan['extra']['recipe'];
+    $write = $mapper->buildWrite($fanRecipe, '0', $legacy);
+    assertAcCommand($write['path'] === array('airflow', 'vs', '0') && $write['body'] === array($speed => '0')
+        && $write['method'] === 'post', 'Fan writes must use the vendor string code without changing swing');
+    $limited = $legacy;
+    $limited['/airflow/vs/0'][$supportedSpeeds] = array('0', '1', '3');
+    assertAcCommand($fanActions($limited)[0]['actions'][0]['extra']['recipe']['allowed'] === array('0', '1', '3'),
+        'Do not offer unsupported levels');
+    try {
+        $mapper->buildWrite($fanRecipe, '4', $limited);
+        throw new RuntimeException('Stale command accepted a speed no longer advertised');
+    } catch (InvalidArgumentException $expected) {}
+    $limited['/airflow/vs/0'][$supportedSpeeds] = array('unknown');
+    assertAcCommand(!$fanActions($limited), 'Unknown speed list must not select the default scale');
+    assertAcCommand(!$fanActions(array('/airflow/vs/0' => array($speed => '3'))), 'No guessed scale on an unknown device');
+    $modern = $legacy + array('/wind/strength/vs/0' => array(
+        'x.com.samsung.da.modes' => '1', 'x.com.samsung.da.supportedModes' => array('0', '1', '3'),
+    ));
+    $modern['/wind/strength/vs/0']['x.com.samsung.da.modesName'] = array('Auto', 'Low', 'High');
+    $fans = $fanActions($modern);
+    assertAcCommand(count($fans) === 1 && $fans[0]['name'] === 'Ventilation'
+        && $fans[0]['actions'][0]['extra']['recipe']['href'] === '/wind/strength/vs/0'
+        && array_column($fans[0]['actions'][0]['options'], 'label') === array('Automatique', 'Faible', 'Élevé'),
+        'Prefer the dedicated wind resource and preserve the existing command');
+
+    try {
+        $mapper->buildWrite(array('href' => '/wind/strength/vs/0', 'field' => 'x.com.samsung.da.modesName',
+            'encoding' => 'same'), 'High', $modern);
+        throw new RuntimeException('An installed metadata command must not write a label');
+    } catch (InvalidArgumentException $expected) {}
+
+    $numbered = array(
+        '/temperature/control/vs/0' => array(), '/temperatures/vs/0' => array(),
+        '/mode/vs/0' => array('x.com.samsung.da.supportedModes' => array('Cool', 'Dry', 'Wind', 'Auto')),
+        '/wind/strength/vs/0' => array('x.com.samsung.da.modes' => '32',
+            'x.com.samsung.da.supportedModes' => array('0', '31', '32', '33', '34', '35'),
+            'x.com.samsung.da.modesName' => array('Auto', '1', '2', '3', '4', 'MAX')),
+    );
+    $fans = $fanActions($numbered);
+    assertAcCommand($mapper->deviceType($numbered) === 'airconditioner' && count($fans) === 1
+        && $fans[0]['name'] === 'Ventilation' && $fans[0]['value'] === '32'
+        && array_column($fans[0]['actions'][0]['options'], 'label')[2] === '2', 'AC with vendor-only temperature controls');
+    $numberedRecipe = $fans[0]['actions'][0]['extra']['recipe'];
+    $write = $mapper->buildWrite($numberedRecipe, '33', $numbered);
+    assertAcCommand($write['body'] === array('x.com.samsung.da.modes' => '33'), 'Use speed codes, not their labels');
+    assertAcCommand($mapper->deviceType(array('/wind/strength/vs/0' => $numbered['/wind/strength/vs/0'])) === 'air_purifier',
+        'A wind selector alone is not evidence of an AC');
     echo "LocalThings AC custom and advanced commands: OK\n";
 } finally {
     if (is_dir($sandbox)) {
